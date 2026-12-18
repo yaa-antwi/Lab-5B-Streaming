@@ -4,6 +4,7 @@
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -49,8 +50,6 @@ def check_checkpoints():
 
 
 def check_postgres():
-    import psycopg
-
     with psycopg.connect(**config.get_database_config(), connect_timeout=5) as connection:
         with connection.transaction(force_rollback=True):
             connection.execute("SET LOCAL statement_timeout = '5s'")
