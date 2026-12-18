@@ -1,0 +1,22 @@
+Kloud Kart | Lab 5B | Reference counts and replay
+Date: 2026-12-18
+Command: python tests/reference_counts.py --check-replay
+Scope: Independent Python check of the 60-file snapshot. Live Spark and PostgreSQL replay remains unverified.
+
+Files: 60
+conflict: 24
+counted: 4647
+headers: 58
+lines: 4776
+repeat: 26
+structural: 10
+unclassifiable: 11
+Category | Views | Cart adds | Purchases
+Phones and Accessories | 1271 | 181 | 40
+Appliances | 904 | 138 | 40
+Fashion | 893 | 127 | 19
+Groceries | 872 | 135 | 27
+All categories | 3940 | 581 | 126
+PASS reverse file order (4647 event IDs, 156 non-empty buckets)
+PASS repeat all files in memory (4647 event IDs, 156 non-empty buckets)
+PASS generator replay of 30 renamed files (4647 event IDs, 156 non-empty buckets)

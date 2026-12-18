@@ -45,4 +45,4 @@ The reference calculation on the 60 files reconciled 4,718 data rows to 10 struc
 | Groceries | 872 | 135 | 27 |
 | **Total** | **3,940** | **581** | **126** |
 
-Reproduce from the project root with `python tests/reference_counts.py` against the unchanged snapshot. The checker reads each file as supplied and compares final results across input orders. It does not measure freshness or confirm Finance's total.
+Reproduce from the project root with `python tests/reference_counts.py` against the unchanged snapshot. The output is in the `evidence\reference_counts_2026-12-18.txt`. The checker reads each file as supplied and compares final results across input orders. It does not measure freshness or confirm Finance's total.
