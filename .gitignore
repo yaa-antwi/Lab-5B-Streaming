@@ -17,3 +17,19 @@ __pycache__/
 # Jupyter
 .ipynb_checkpoints/
 *.log
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Generated streaming input
+/landing/
+
+# Streaming recovery state
+/checkpoints/
+
+# Runtime logs
+/logs/
+
+# Load testing data
+/trials/
