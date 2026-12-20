@@ -2,18 +2,28 @@
 
 ## Target
 
-Nana needs incoming shopper activity to be queryable within 30 seconds of a completed file landing.
+Nana requires shopper activity to become queryable within 30 seconds of a completed file landing.
 
-Every measured file must meet the target while the published scoreboard remains consistent with accepted events.
+Every measured file must meet the target, and the published scoreboard must agree with accepted shopper activity.
 
 ## Method
 
-- **Hardware / container spec:** Spark 4.1.3 running locally with two CPUs, 4 GB container memory and 2 GB driver memory. PostgreSQL 16 stores the events and scoreboard. A separate Python observer checks database visibility.
-- **What was timed, from which event to which event:** Elapsed time from immediately before a completed file was renamed into the landing directory until an independent database connection could query an accepted event from that file and confirm that the published scoreboard matched accepted events by category and minute.
-- **Runs, warm or cold, and which figure is reported:** One warm streaming run covering ten files and 658 source records. Files arrived three seconds apart. The streaming trigger was three seconds, with a maximum of ten files per micro-batch. The observer checked every 0.5 seconds using a monotonic clock. Results report the median, nearest-rank p95 and worst observed freshness.
-- **How to reproduce:** Start the streaming job with the existing checkpoint and allow the previous ingestion and replay workload to finish. Use an equivalent test environment containing 7,729 processed source occurrences and the first 65 original generator batches.
+- **Hardware / container spec:** Spark 4.1.3 running locally with two CPUs, 4 GiB container memory and 2 GiB driver memory. PostgreSQL 16.16 stored the shopper events and scoreboard.
+- **What was timed, from which event to which event:** I measured elapsed time from immediately before a completed file was renamed into the landing directory until a separate database connection could retrieve an accepted event from that file and confirm that the published scoreboard matched accepted activity by category and minute.
+- **Runs, warm or cold, and which figure is reported:** One warm streaming run covering ten files and 658 source records. I reported the median, nearest-rank p95 and worst observed freshness across the ten files.
+- **How to reproduce:** Start the streaming application, establish a reconciled baseline and deliver ten previously unprocessed files through the freshness observer.
 
-Start the streaming application if it is not already running.
+The streaming application checked for new files every three seconds and admitted a maximum of ten files per micro-batch. The observer delivered one file every three seconds and checked database visibility every 0.5 seconds using a monotonic clock.
+
+The 30-minute late-arrival threshold concerns the age of shopper activity. The 30-second freshness target measures processing time after a file lands. These are separate measurements.
+
+### Reproduction instructions
+
+Use a separate test environment with an established streaming checkpoint, one query generation and no outstanding files. Keep other file producers stopped during the measurement.
+
+The original experiment followed the processing of 65 original generator batches and a 32-file replay. Its starting database contained 7,729 processed source occurrences.
+
+Start the streaming application in the first terminal if it is not already running.
 
 ```powershell
 docker compose exec spark spark-submit `
@@ -24,9 +34,34 @@ docker compose exec spark spark-submit `
     --late-minutes 30
 ```
 
-Generate the continuation in a separate directory.
+In a second terminal, confirm that the existing files have completed processing.
 
 ```powershell
+docker compose exec -T spark python3 `
+    /opt/kloudkart/common/file_completion.py
+```
+
+Confirm that Spark and the database are aligned, with no outstanding files.
+
+Read the current processed source count.
+
+```powershell
+$baseline = docker compose exec -T db sh -c `
+    'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT coalesce(sum(source_rows), 0) FROM streaming.processed_batches"'
+
+if ($LASTEXITCODE -ne 0 -or "$baseline" -notmatch '^\d+$') {
+    throw 'Unable to establish the database baseline'
+}
+
+$baseline = [long]$baseline
+```
+
+For a reproduction following the first 65 original generator batches, generate 75 batches in a separate directory. The observer skips the first 65 and delivers the next ten.
+
+```powershell
+$skip = 65
+$files = 10
+
 $freshnessTrial = Join-Path $env:TEMP (
     "kk5b_freshness_" + [guid]::NewGuid().ToString("N")
 )
@@ -38,10 +73,14 @@ python .\event_generator.py `
     --cohort cohort_1 `
     --out "$freshnessTrial" `
     --no-wait `
-    --max-batches 75
+    --max-batches ($skip + $files)
+
+if ($LASTEXITCODE -ne 0) {
+    throw 'Freshness source generation failed'
+}
 ```
 
-Run the observer from a second terminal. It skips the original 65 generator batches and delivers the next ten files under new filenames.
+Run the observer from the same terminal.
 
 ```powershell
 docker compose run --rm --no-deps -T `
@@ -50,20 +89,24 @@ docker compose run --rm --no-deps -T `
     spark python3 -u `
     /opt/kloudkart/tests/measure_freshness.py `
     --source /opt/kloudkart/freshness_source `
-    --skip 65 `
-    --files 10 `
-    --baseline 7729 `
+    --skip $skip `
+    --files $files `
+    --baseline $baseline `
     --interval 3 `
     --poll 0.5 `
     --target 30 `
     --timeout 120
 ```
 
+For a different starting point, set the skip value to the number of original generator batches already consumed. Replayed files do not advance the original generator sequence.
+
+The observer checks the starting source count, streaming query identity, additional source occurrences and scoreboard reconciliation.
+
 ## Results
 
 | Scenario | Runs | Median | p95 | Worst | Target met? |
 |---|---|---:|---:|---:|---|
-| Normal feed, one file every three seconds | 10 files | 2.130 s | 2.645 s | 2.645 s | Yes |
+| Normal delivery, one file every three seconds | 1 warm run, 10 files | 2.130 s | 2.645 s | 2.645 s | Yes |
 
 All ten files became queryable within 30 seconds. The slowest observation was 27.355 seconds below the target.
 
@@ -79,38 +122,31 @@ All ten files became queryable within 30 seconds. The slowest observation was 27
 | 000106 | 40 | 2.051 s |
 | 000107 | 81 | 2.045 s |
 | 000108 | 43 | 2.041 s |
+| Total | 658 | |
 
-All 658 additional source records reconciled. The streaming query retained its identity and the published scoreboard matched the independently calculated category-minute counts at observation.
+All 658 additional source occurrences reconciled. The streaming query retained its identity, and the published scoreboard agreed with independently aggregated accepted events.
 
-The before-and-after inspection established the following:
-
-| Measurement | Before | After |
-|---|---:|---:|
-| Processed source occurrences | 7,729 | 8,387 |
-| Unaccounted source occurrences | 0 | 0 |
-| Streaming query generations | 1 | 1 |
-| Outstanding files | 0 | 0 |
-
-The measurement used the existing processing configuration throughout. No performance tuning was applied between observations.
+No file exceeded the freshness target.
 
 ## Before / after
 
 | Query / stage | Before | After | Change |
 |---|---:|---:|---:|
 | Processed source occurrences | 7,729 | 8,387 | +658 |
+| Committed batches | 13 | 23 | +10 |
 | Unaccounted source occurrences | 0 | 0 | 0 |
 | Streaming query generations | 1 | 1 | 0 |
-| Outstanding files | 0 | 0 | 0 |
-| Scoreboard consistency | Baseline | Independently reconciled | Preserved |
+| Physical landing files | 97 | 107 | +10 |
 
-The additional 658 source occurrences were processed without creating another streaming query generation or leaving unaccounted source records.
+The application processed all ten additional files using the existing checkpoint and database.
+
+The processing configuration remained unchanged throughout the measurement.
 
 ## Caveats
 
-- The streaming application was already running. Startup and recovery time were excluded.
-- Polling introduces an observation delay, so reported freshness includes the time until the next successful database check.
-- The observer requires at least one accepted event from each measured file. Files containing only rejected or repeated records require a separate completion check.
-- With ten observations, the nearest-rank p95 equals the worst result.
-- These measurements cover normal arrivals of 40 to 91 records per file. Higher arrival rates require the separate load test.
-- This was one warm run and does not establish long-duration performance.
-- The result applies to the stated local resource allocation and processing configuration. It should not be presented as a measurement of a larger production environment.
+- The streaming application was already running. Application startup and incident recovery time were excluded.
+- Database polling introduces observation delay. The recorded times include the wait until the next successful check.
+- Freshness was measured per file. The observer requires at least one accepted event from each measured file. Files containing only rejected or repeated records require a separate completion check.
+- With ten observations, the nearest-rank p95 equals the worst observation.
+- The measured files contained between 40 and 91 records each.
+- This experiment demonstrates normal-delivery freshness on the stated hardware. The separate load test examines higher arrival rates.

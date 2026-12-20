@@ -1,4 +1,4 @@
-# ADR-005: Monitor outstanding file deliveries independently of ingestion
+# ADR-005: Monitor outstanding file deliveries independently of the streaming application
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
@@ -6,77 +6,96 @@
 
 ## Context
 
-Nana relies on the live scoreboard to assess shopper activity during promotions. A delayed file can cause the scoreboard to understate current views, cart additions and purchases even when the existing figures remain internally consistent.
+Nana needs the operations team to know when incoming shopper activity is delayed beyond 30 seconds.
 
-The freshness requirement is 30 seconds from file arrival to queryable processing results.
+The streaming application can stop while files continue arriving. The feed can also remain idle without any processing failure.
 
-The pipeline also receives late events, malformed records and repeated deliveries. Monitoring must distinguish these conditions from an actual processing delay.
+Monitoring only the latest database commit could generate unnecessary alerts during quiet periods. Monitoring only stored event filenames could incorrectly identify completed re-uploads as outstanding because duplicate protection prevents additional raw event versions from being stored.
 
-The replay experiment produced 107 physical files but only 75 distinct stored source filenames. Monitoring stored business records alone would incorrectly identify the 32 successfully replayed files as outstanding.
+The early replay investigation demonstrated this problem. The landing directory contained 107 files, while only 75 distinct source filenames appeared across the raw event and quarantine tables.
+
+An independent comparison of landing files, committed Spark source progress and PostgreSQL batch history accounted for all 107 files, including 32 replayed files.
 
 ## Decision
 
-Run an independent Python monitor that compares physical arrivals with committed Spark file-source progress and PostgreSQL batch history every five seconds.
-
-Send an alert when an outstanding file exceeds 30 seconds, repeat every five minutes while unresolved and send one recovery notification when no overdue files remain.
+I run an independent monitor every five seconds to compare landed files with committed Spark file-source progress and PostgreSQL batch history. I send an email when an outstanding file exceeds 30 seconds, repeat the notification every five minutes while the incident remains unresolved and send a recovery notification when no overdue files remain.
 
 ## Alternatives considered
 
 ### Alternative A: Monitor time since the last database commit
 
-- **How it would work:** Compare the current time with the latest committed batch timestamp.
-- **Why it is attractive:** A single database query is inexpensive and simple to maintain.
-- **Why rejected:** A quiet feed could trigger unnecessary alerts. Recent successful batches could also conceal an older outstanding file.
+- **How it would work:** Raise an alert whenever the latest committed batch is more than 30 seconds old.
+- **Why it is attractive:** The check requires a simple database query.
+- **Why rejected:** A quiet feed can legitimately produce no commits. This would generate unnecessary alerts even when every delivered file had completed processing.
 
 ### Alternative B: Monitor the newest shopper event timestamp
 
-- **How it would work:** Compare the latest event timestamp in the reporting layer with the current time.
-- **Why it is attractive:** The existing reporting data already contains event timestamps.
-- **Why rejected:** Late shopper events can arrive long after they occurred. Event age and processing delay measure different conditions.
+- **How it would work:** Compare the latest recorded shopper event time with the current time.
+- **Why it is attractive:** It provides a simple indication of recent shopper activity.
+- **Why rejected:** Late and replayed events can carry old timestamps even when processing is healthy. A newly received event could also conceal an older outstanding file.
 
 ### Alternative C: Compare landing filenames with stored event filenames
 
-- **How it would work:** Identify landing files absent from the raw event and quarantine tables.
-- **Why it is attractive:** The required filenames are already stored in PostgreSQL.
-- **Why rejected:** A successfully processed replay can produce no additional stored records. The replay experiment demonstrated 32 such physical deliveries.
+- **How it would work:** Identify files that do not appear in the raw event and quarantine tables.
+- **Why it is attractive:** It is straightforward to implement using existing tables.
+- **Why rejected:** Successfully replayed files may create no new stored records. The original investigation found 32 such file deliveries, which would have produced false outstanding-file alerts.
 
-### Alternative D: Send alerts from the ingestion application
+### Alternative D: Send alerts from the streaming application
 
-- **How it would work:** Check processing delays at the end of every micro-batch and send a notification when the threshold is exceeded.
-- **Why it is attractive:** The application already has access to processing progress and event metadata.
-- **Why rejected:** A stopped or stalled application cannot reliably report its own failure.
+- **How it would work:** Add freshness checks and email delivery to the streaming job.
+- **Why it is attractive:** The application already has access to batch processing information.
+- **Why rejected:** A stopped or failed application cannot reliably report its own failure. An independent process can continue inspecting outstanding files.
 
-### Alternative E: Maintain a separate file completion table
+### Alternative E: Maintain another file completion table
 
-- **How it would work:** Record each physical delivery in PostgreSQL within the existing batch transaction.
-- **Why it is attractive:** Completion records would be independent of Spark's checkpoint file format and could support longer-term operational reporting.
-- **Why rejected:** The current checkpoint and batch history already establish file completion for the supplied immutable landing files. An additional table would require changes to the tested write path and reconciliation of existing deliveries.
+- **How it would work:** Record each processed file in a dedicated PostgreSQL table and compare that table with physical arrivals.
+- **Why it is attractive:** File completion would be directly queryable without inspecting checkpoint metadata.
+- **Why rejected:** The current implementation already records committed source progress and database batch completion. Maintaining another completion record would introduce additional writes and consistency checks.
 
 ## Consequences
 
-- **What this buys:** Independent detection when ingestion stops, correct handling of quiet periods and repeated deliveries, and visible alert and recovery notifications through the operations inbox.
-- **What this costs:** A separate monitoring process, periodic database connections, filesystem inspection and a small incident-state file. The monitor also depends on the checkpoint format used by the current streaming source.
-- **What it costs the client if I am wrong:** Missed alerts could leave Nana making decisions from delayed activity figures. Excessive alerts could cause operations staff to ignore genuine incidents. Incorrect recovery notifications could conceal an unresolved backlog.
-- **What would make me revisit this:** A change in checkpoint format, removal of historical landing files, excessive inspection time, increased file volumes, a requirement for durable incident history or migration to a queue.
-
-The 30-second threshold follows Nana's freshness requirement. A five-second inspection interval provides approximately six opportunities to inspect progress during that window without continuously querying the database.
-
-The first alert is sent on detection. A five-minute reminder interval limits repeated notifications while keeping unresolved incidents visible. A single recovery notification closes the incident when no outstanding file exceeds the threshold.
-
-The first response is to check ingestion availability, inspect outstanding files and processing errors, and resume from the existing checkpoint. Operations must verify reconciliation before closing the incident.
+- **What this buys:** The monitor detects outstanding deliveries even when the streaming application stops. It distinguishes an idle feed from delayed processing and recognises completed replay files that produced no additional stored events.
+- **What this costs:** The monitor reads landing-file metadata, Spark checkpoint information and PostgreSQL batch history. It also requires email delivery, incident-state storage and maintenance if the checkpoint format changes.
+- **What it costs the client if I am wrong:** A missed alert could leave Nana making decisions from delayed shopper activity. Frequent false alerts could cause operations staff to ignore genuine incidents. An incorrect recovery notification could conceal outstanding work.
+- **What would make me revisit this:** Increasing checkpoint inspection time, removal of historical landing files, changes to the checkpoint format, a requirement for durable incident history, unreliable file modification timestamps or migration to a queue.
 
 ## What this survives
 
-**Idle periods.** The monitor remains healthy when there are no outstanding files, even if the ingestion application has been stopped for longer than 30 seconds.
+**Normal operation and idle periods.** The monitor checks whether delivered files remain outstanding. During the idle-feed test, no additional files arrived and no unnecessary email was generated after waiting beyond the freshness threshold.
 
-**Repeated deliveries.** Successfully committed replay files are recognised through source progress. The monitor accounted for all 107 physical files, including 32 replays, without requiring duplicate business records.
+**Threshold and notification behaviour.** The 30-second threshold follows Nana's freshness requirement. A five-second inspection interval limits the normal delay between a threshold breach and its next inspection while avoiding continuous polling.
 
-**Ingestion interruption.** The independent monitor detected a deliberately delayed file at 32.8 seconds of age and sent an alert. Processing resumed from the existing checkpoint and the recovery notification was sent after 255.2 seconds. All 116 incoming records reconciled.
+A five-minute reminder interval keeps an unresolved incident visible without sending a new message every minute during a promotion.
 
-**Triple demand.** The ingestion workload at three times normal demand met the freshness target. Monitoring uses the same outstanding-file rule at higher volume. Its inspection cost should be reviewed as retained file history grows.
+**Demonstrated interruption.** I paused processing while the monitor continued running and delivered an additional file containing 116 source occurrences.
 
-**Database or checkpoint failure.** An unsuccessful inspection produces a monitoring error and preserves the current incident state. It cannot establish that processing has recovered.
+The experiment used the existing Spark allocation of two CPUs and 4 GiB container memory.
 
-**Monitor restart.** An unresolved incident is restored from its saved state when the process restarts within the same container. Persistent storage would be required to retain this state across container recreation.
+| UTC time on 20 December 2026 | Observation |
+|---|---|
+| 06:58:21 | All 107 existing landing files were complete |
+| 07:01:46 | One additional file was outstanding |
+| 07:02:16 | Alert sent when the oldest outstanding file reached 32.8 seconds |
+| 07:06:10 | Streaming application restart began |
+| 07:06:32 | Recovery notification sent after all 108 files were complete |
+| 07:06:37 | Monitor confirmed the feed was current |
 
-**Queue migration.** The independent monitoring process, freshness threshold, notification policy and recovery behaviour remain applicable. Queue arrival timestamps and committed partition progress would replace the file and checkpoint comparison.
+The alert and recovery notifications were delivered through Mailpit under the same incident identifier.
+
+The monitor recorded an incident duration of 255.2 seconds. Recovery occurred before the five-minute reminder interval elapsed, so the reminder delivery path was not exercised during this incident.
+
+The recovered batch contained 113 new events and three quarantined occurrences. All 116 source occurrences reconciled.
+
+The final database contained 8,503 processed source occurrences across 24 committed batches. The scoreboard contained 4,996 views, 746 cart additions and 166 purchases, matching 5,908 distinct valid events.
+
+**First response.** The on-call data engineer checks whether the streaming application is running, reviews processing errors and outstanding files, and restores processing using the existing checkpoint. The engineer confirms file completion, database reconciliation and scoreboard consistency before closing the incident.
+
+Deleting the checkpoint or re-uploading files is not the first response.
+
+**Triple demand.** The same threshold and notification policy apply at higher arrival rates. One active incident groups overdue files, reducing repeated notifications during a backlog. The monitoring overhead itself has not been independently load-tested at triple demand.
+
+**Monitoring failures.** An unsuccessful checkpoint or database inspection cannot establish recovery. The monitor records the inspection error and preserves the active incident state.
+
+**Monitor restart.** The monitor can restore an unresolved incident from its saved state when restarted within the same container. The demonstrated temporary state-file location does not preserve that information across container recreation.
+
+**A queue replacing the folder.** The independent monitor, freshness threshold, incident ownership and notification policy remain applicable. Reliable message arrival timestamps and committed progress for each partition would replace the file-based completion comparison.

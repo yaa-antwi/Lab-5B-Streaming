@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Continuously ingest shopper events into PostgreSQL.
 
-Spark reads completed CSV files from the landing directory.
-Shared parsing and transformation functions prepare the records.
+The application accepts completed CSV files or Kafka messages.
 
-PostgreSQL applies each micro-batch in one transaction and maintains
-the event history, quarantine, scoreboard and batch reconciliation.
+Both sources use the shared CSV parser, event transformations and
+transactional PostgreSQL batch application.
+
+Each source maintains a separate Spark checkpoint.
 """
 
 import argparse
 import os
+import re
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -28,6 +30,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from common.event_profile import enrich_records
 from common.source_reader import (
+    FILE_PATTERN,
     FILE_SCHEMA,
     inspect_lines,
     parse_records,
@@ -36,6 +39,7 @@ from common.spark_session import build_spark_session
 
 
 QUERY_NAME = "shopper_events"
+KAFKA_QUERY_NAME = "shopper_events_kafka"
 
 COPY_COLUMNS = (
     "source_file",
@@ -88,6 +92,13 @@ def parse_arguments():
     )
 
     parser.add_argument(
+        "--source",
+        choices=("folder", "kafka"),
+        default="folder",
+        help="Incoming event source.",
+    )
+
+    parser.add_argument(
         "--landing-dir",
         type=Path,
         default=os.environ.get("LANDING_DIR"),
@@ -103,15 +114,32 @@ def parse_arguments():
 
     parser.add_argument(
         "--file-pattern",
-        default="events_*.csv",
-        help="File pattern recognised as incoming shopper events.",
+        default=FILE_PATTERN,
+        help="Recognised incoming file pattern.",
     )
 
     parser.add_argument(
         "--max-files",
         type=positive_integer,
         default=10,
-        help="Maximum files admitted per micro-batch.",
+        help="Maximum files admitted per folder micro-batch.",
+    )
+
+    parser.add_argument(
+        "--bootstrap",
+        default=os.environ.get("KAFKA_BOOTSTRAP"),
+        help="Kafka bootstrap servers.",
+    )
+
+    parser.add_argument(
+        "--topic",
+        help="Kafka topic containing shopper events.",
+    )
+
+    parser.add_argument(
+        "--max-offsets",
+        type=positive_integer,
+        help="Maximum Kafka offsets admitted per trigger.",
     )
 
     parser.add_argument(
@@ -131,63 +159,124 @@ def parse_arguments():
     parser.add_argument(
         "--check-only",
         action="store_true",
-        help="Validate existing files and roll back database writes.",
+        help="Validate existing folder records and roll back writes.",
     )
 
     args = parser.parse_args()
-
-    if args.landing_dir is None:
-        parser.error("LANDING_DIR or --landing-dir is required")
 
     if args.checkpoint_dir is None:
         parser.error(
             "CHECKPOINT_DIR or --checkpoint-dir is required"
         )
 
+    if args.source == "folder":
+
+        if args.landing_dir is None:
+            parser.error(
+                "LANDING_DIR or --landing-dir is required"
+            )
+
+        if args.topic or args.max_offsets is not None:
+            parser.error(
+                "--topic and --max-offsets require --source kafka"
+            )
+
+    else:
+
+        if not args.bootstrap or not args.bootstrap.strip():
+            parser.error(
+                "KAFKA_BOOTSTRAP or --bootstrap is required"
+            )
+
+        if not args.topic:
+            parser.error(
+                "--topic is required for Kafka ingestion"
+            )
+
+        if (
+            not re.fullmatch(
+                r"[A-Za-z0-9._-]{1,249}",
+                args.topic,
+            )
+            or args.topic in (".", "..")
+        ):
+            parser.error("Invalid Kafka topic name")
+
+        if args.check_only:
+            parser.error(
+                "--check-only is available for folder ingestion"
+            )
+
     return args
 
 
 def validate_directories(args):
-    """Check the configured source and checkpoint locations."""
+    """Keep folder and Kafka processing state separate."""
 
-    landing = args.landing_dir.resolve()
-    checkpoint = args.checkpoint_dir.resolve()
+    checkpoint_root = args.checkpoint_dir.resolve()
 
-    if not landing.is_dir():
-        raise FileNotFoundError(
-            f"Landing directory does not exist: {landing}"
+    landing = (
+        args.landing_dir.resolve()
+        if args.landing_dir is not None
+        else None
+    )
+
+    if args.source == "folder":
+
+        if not landing.is_dir():
+            raise FileNotFoundError(
+                f"Landing directory does not exist: {landing}"
+            )
+
+        if not os.access(landing, os.R_OK | os.X_OK):
+            raise PermissionError(
+                f"Landing directory is not readable: {landing}"
+            )
+
+        checkpoint = checkpoint_root / QUERY_NAME
+
+    else:
+        checkpoint = (
+            checkpoint_root
+            / KAFKA_QUERY_NAME
+            / args.topic
         )
 
-    if not os.access(landing, os.R_OK | os.X_OK):
-        raise PermissionError(
-            f"Landing directory is not readable: {landing}"
-        )
-
-    if (
-        landing == checkpoint
-        or landing in checkpoint.parents
-        or checkpoint in landing.parents
+    if landing is not None and (
+        landing == checkpoint_root
+        or landing in checkpoint_root.parents
+        or checkpoint_root in landing.parents
     ):
         raise ValueError(
             "Landing and checkpoint directories must be separate"
         )
 
     if not args.check_only:
-        checkpoint.mkdir(
+
+        checkpoint_root.mkdir(
             parents=True,
             exist_ok=True,
         )
 
-        if not os.access(checkpoint, os.W_OK | os.X_OK):
+        if not os.access(
+            checkpoint_root,
+            os.W_OK | os.X_OK,
+        ):
             raise PermissionError(
-                f"Checkpoint directory is not writable: {checkpoint}"
+                f"Checkpoint directory is not writable: "
+                f"{checkpoint_root}"
             )
 
-    return landing, checkpoint / QUERY_NAME
+        if checkpoint.resolve() != checkpoint:
+            raise ValueError(
+                "Checkpoint path contains an unexpected link"
+            )
+
+    return landing, checkpoint
 
 
 def connect_database():
-    """Use the PostgreSQL settings supplied by the environment."""
+    """Read PostgreSQL connection settings from the environment."""
 
     return psycopg.connect(
         connect_timeout=5,
@@ -199,12 +288,16 @@ def validate_writer():
     """Prevent ingestion through an administrative connection."""
 
     expected_user = os.environ.get("PGUSER")
+    expected_database = os.environ.get("PGDATABASE")
 
-    if not expected_user:
-        raise RuntimeError("PGUSER is required")
+    if not expected_user or not expected_database:
+        raise RuntimeError(
+            "PGUSER and PGDATABASE are required"
+        )
 
     with connect_database() as connection:
         with connection.cursor() as cursor:
+
             cursor.execute("SET TRANSACTION READ ONLY")
 
             cursor.execute("""
@@ -266,6 +359,11 @@ def validate_writer():
                     "Unexpected database login"
                 )
 
+            if database != expected_database:
+                raise RuntimeError(
+                    "Unexpected database connection"
+                )
+
             if any((
                 superuser,
                 create_database,
@@ -293,7 +391,7 @@ def validate_writer():
 
 
 def prepare_files(batch: DataFrame) -> DataFrame:
-    """Preserve file identity and arrival metadata before parsing."""
+    """Preserve file identity and arrival metadata."""
 
     return batch.select(
         F.regexp_extract(
@@ -302,7 +400,9 @@ def prepare_files(batch: DataFrame) -> DataFrame:
             1,
         ).alias("file_name"),
 
-        F.col("modificationTime").alias("file_modified_at"),
+        F.col("modificationTime").alias(
+            "file_modified_at"
+        ),
 
         F.col("length").alias("file_bytes"),
 
@@ -317,12 +417,103 @@ def prepare_files(batch: DataFrame) -> DataFrame:
     )
 
 
+def prepare_messages(batch: DataFrame) -> DataFrame:
+    """Adapt one Kafka message to one shared source record.
+
+    Physical delivery identity uses topic, partition and offset.
+
+    The original batch header and raw payload provide a repeatable
+    quarantine identity when the generator re-uploads a message.
+    """
+
+    batch_headers = F.filter(
+        F.col("headers"),
+        lambda header: header["key"] == "batch_file",
+    )
+
+    original_file = F.decode(
+        F.try_element_at(
+            batch_headers,
+            F.lit(1),
+        )["value"],
+        "UTF-8",
+    )
+
+    messages = (
+        batch
+        .withColumn(
+            "original_file",
+            original_file,
+        )
+        .withColumn(
+            "decoded_value",
+            F.decode(
+                F.col("value"),
+                "UTF-8",
+            ),
+        )
+    )
+
+    invalid = messages.where(
+        F.col("topic").isNull()
+        | F.col("partition").isNull()
+        | (F.col("partition") < 0)
+        | F.col("offset").isNull()
+        | (F.col("offset") < 0)
+        | F.col("timestamp").isNull()
+        | F.col("value").isNull()
+        | F.col("original_file").isNull()
+        | (F.trim("original_file") == "")
+        | (F.size(batch_headers) != 1)
+        | (
+            F.encode(
+                F.col("decoded_value"),
+                "UTF-8",
+            ) != F.col("value")
+        )
+    )
+
+    if not invalid.isEmpty():
+        raise ValueError(
+            "Kafka message metadata or encoding is invalid"
+        )
+
+    delivery_name = F.concat_ws(
+        "/",
+        F.col("topic"),
+        F.col("partition").cast("string"),
+        F.col("offset").cast("string"),
+        F.col("original_file"),
+    )
+
+    replay_identity = F.to_json(
+        F.struct(
+            F.col("original_file").alias("batch_file"),
+            F.col("decoded_value").alias("raw_line"),
+        )
+    )
+
+    return messages.select(
+        delivery_name.alias("file_name"),
+
+        F.col("timestamp").alias("file_modified_at"),
+
+        F.length("value").alias("file_bytes"),
+
+        F.unhex(
+            F.sha2(replay_identity, 256)
+        ).alias("source_content_hash"),
+
+        F.col("decoded_value").alias("content"),
+    )
+
+
 def validate_files(files: DataFrame):
     """Reject unreadable or incomplete file metadata."""
 
     invalid_files = files.where(
         F.col("file_name").isNull()
-        | (F.length(F.col("file_name")) == 0)
+        | (F.length("file_name") == 0)
         | F.col("file_modified_at").isNull()
         | F.col("source_content_hash").isNull()
         | F.col("content").isNull()
@@ -340,7 +531,8 @@ def validate_files(files: DataFrame):
         )
 
     duplicate_names = (
-        files.groupBy("file_name")
+        files
+        .groupBy("file_name")
         .count()
         .where(F.col("count") > 1)
     )
@@ -351,8 +543,76 @@ def validate_files(files: DataFrame):
         )
 
 
-def prepare_source_records(files: DataFrame) -> DataFrame:
-    """Remove recognised first-line headers and preserve data rows."""
+def prepare_source_records(
+    files: DataFrame,
+    source: str,
+) -> DataFrame:
+    """Inspect records and remove recognised file headers."""
+
+    if source == "kafka":
+
+        # The generator publishes one CSV record per message.
+        # Blank messages must reach quarantine instead of being
+        # removed by the shared empty-file filter.
+
+        prepared = (
+            files
+            .withColumn(
+                "file_bytes",
+                F.greatest(
+                    F.col("file_bytes"),
+                    F.lit(1),
+                ),
+            )
+            .withColumn(
+                "content",
+                F.regexp_replace(
+                    F.col("content"),
+                    r"[\r\n]",
+                    " ",
+                ),
+            )
+        )
+
+        lines = inspect_lines(prepared)
+
+        # Kafka does not publish a CSV header. A header-shaped
+        # message is an unexpected data record and is quarantined.
+
+        original = files.select(
+            "file_name",
+            F.col("content").alias("original_line"),
+        )
+
+        return (
+            lines
+            .join(
+                original,
+                on="file_name",
+                how="inner",
+            )
+            .withColumn(
+                "structure",
+                F.when(
+                    F.col("original_line").rlike(r"[\r\n]"),
+                    F.lit("invalid_quoting"),
+                )
+                .when(
+                    F.col("structure").isin(
+                        "standard_header",
+                        "different_header",
+                        "embedded_header",
+                    ),
+                    F.lit("embedded_header"),
+                )
+                .otherwise(F.col("structure")),
+            )
+            .withColumn(
+                "raw_line",
+                F.col("original_line"),
+            )
+            .drop("original_line")
+        )
 
     lines = inspect_lines(files)
 
@@ -377,7 +637,7 @@ def prepare_source_records(files: DataFrame) -> DataFrame:
 
 
 def structural_issue():
-    """Map source structure to the database quarantine reasons."""
+    """Map source structure to database quarantine reasons."""
 
     structure = F.col("structure")
 
@@ -422,7 +682,7 @@ def transform_records(
     records: DataFrame,
     files: DataFrame,
 ) -> DataFrame:
-    """Reuse the same parsing and normalisation used for profiling."""
+    """Reuse shared parsing and event normalisation."""
 
     parsed = parse_records(records)
     enriched = enrich_records(parsed)
@@ -430,18 +690,12 @@ def transform_records(
     metadata = files.select(
         "file_name",
         "source_content_hash",
-        "file_modified_at",
-    )
-
-    enriched = enriched.drop(
-        "source_content_hash",
-        "file_modified_at",
     )
 
     prepared = (
         enriched
         .join(
-            F.broadcast(metadata),
+            metadata,
             on="file_name",
             how="left",
         )
@@ -474,49 +728,26 @@ def transform_records(
 
     return prepared.select(
         F.col("file_name").alias("source_file"),
-
         F.col("source_content_hash"),
-
-        F.col("line_number")
-        .cast("long")
-        .alias("source_line"),
-
+        F.col("line_number").cast("long").alias("source_line"),
         F.col("file_modified_at").alias("landed_at"),
-
         F.col("raw_line"),
-
         F.col("event_key").alias("event_id"),
-
         F.col("event_ts"),
-
         F.col("session_id"),
-
         F.col("customer_id"),
-
         F.col("product_id_value").alias("product_id"),
-
         F.col("category").alias("category_raw"),
-
         F.col("category_group").alias("category"),
-
         F.col("event_type").alias("event_type_raw"),
-
         F.col("event_group").alias("event_type"),
-
         F.col("quantity_value").alias("quantity"),
-
         F.col("currency").alias("currency_raw"),
-
         F.col("price_ghs").alias("unit_price_ghs"),
-
         F.col("device"),
-
         F.col("city"),
-
         F.col("ab_variant"),
-
         F.col("structural_issue"),
-
         F.col("reason_detail"),
     )
 
@@ -525,7 +756,7 @@ def validate_transformation(
     transformed: DataFrame,
     expected_rows: int,
 ):
-    """Check that transformation preserves every source occurrence."""
+    """Confirm every source occurrence survived transformation."""
 
     actual_rows = transformed.count()
 
@@ -565,8 +796,6 @@ def validate_transformation(
             "A physical source row was produced more than once"
         )
 
-    return actual_rows
-
 
 def copy_records(
     cursor,
@@ -578,6 +807,7 @@ def copy_records(
     copied_rows = 0
 
     with cursor.copy(COPY_SQL) as copy:
+
         for row in transformed.toLocalIterator(
             prefetchPartitions=False
         ):
@@ -664,13 +894,15 @@ def write_batch(
     late_minutes: int,
     check_only: bool,
 ):
-    """Apply and validate a complete batch in one transaction."""
+    """Apply and validate a batch in one transaction."""
 
     with connect_database() as connection:
+
         with connection.transaction(
             force_rollback=check_only
         ):
             with connection.cursor() as cursor:
+
                 cursor.execute(
                     "SELECT streaming.prepare_batch()"
                 )
@@ -705,7 +937,9 @@ def write_batch(
                 )
 
         if check_only:
+
             with connection.cursor() as cursor:
+
                 cursor.execute("""
                     SELECT EXISTS (
                         SELECT 1
@@ -747,32 +981,56 @@ def process_batch(
     batch_id: int,
     query_id: UUID,
     late_minutes: int,
+    source: str = "folder",
     check_only: bool = False,
 ):
     """Validate, transform and store one micro-batch."""
 
-    files = prepare_files(batch).persist(
+    if source == "kafka":
+        prepared = prepare_messages(batch)
+    else:
+        prepared = prepare_files(batch)
+
+    files = prepared.persist(
         StorageLevel.MEMORY_AND_DISK
     )
 
     try:
         if files.isEmpty():
+
             if check_only:
                 raise ValueError(
                     "No source files were found"
                 )
+
             return
 
-        validate_files(files)
+        if source == "folder":
+            validate_files(files)
 
-        records = prepare_source_records(files).persist(
+        records = prepare_source_records(
+            files,
+            source,
+        ).persist(
             StorageLevel.MEMORY_AND_DISK
         )
 
         try:
             expected_rows = records.count()
 
+            if source == "kafka":
+
+                message_count = files.count()
+
+                if message_count != expected_rows:
+                    raise ValueError(
+                        "Kafka messages and parsed records differ. "
+                        f"Messages {message_count}, "
+                        f"records {expected_rows}"
+                    )
+
             if expected_rows == 0:
+
                 if check_only:
                     raise ValueError(
                         "No source records were found"
@@ -782,6 +1040,7 @@ def process_batch(
                     f"BATCH={batch_id} SOURCE_ROWS=0",
                     flush=True,
                 )
+
                 return
 
             transformed = transform_records(
@@ -821,7 +1080,7 @@ def validate_existing_files(
     landing: Path,
     args,
 ):
-    """Exercise the transformation and writer without retaining data."""
+    """Validate existing folder records without retaining writes."""
 
     files = (
         spark.read
@@ -839,6 +1098,7 @@ def validate_existing_files(
         batch_id=0,
         query_id=uuid4(),
         late_minutes=args.late_minutes,
+        source="folder",
         check_only=True,
     )
 
@@ -846,15 +1106,49 @@ def validate_existing_files(
     print("TEST_ROLLBACK=PASS", flush=True)
 
 
-def start_stream(
+def build_stream_source(
     spark,
-    landing: Path,
-    checkpoint: Path,
+    landing,
     args,
 ):
-    """Start a persistent file streaming query."""
+    """Select the input adapter while retaining shared processing."""
 
-    source = (
+    if args.source == "kafka":
+
+        reader = (
+            spark.readStream
+            .format("kafka")
+            .option(
+                "kafka.bootstrap.servers",
+                args.bootstrap,
+            )
+            .option(
+                "subscribe",
+                args.topic,
+            )
+            .option(
+                "startingOffsets",
+                "earliest",
+            )
+            .option(
+                "includeHeaders",
+                "true",
+            )
+            .option(
+                "failOnDataLoss",
+                "true",
+            )
+        )
+
+        if args.max_offsets is not None:
+            reader = reader.option(
+                "maxOffsetsPerTrigger",
+                args.max_offsets,
+            )
+
+        return reader.load()
+
+    return (
         spark.readStream
         .format("binaryFile")
         .schema(FILE_SCHEMA)
@@ -873,10 +1167,32 @@ def start_stream(
         .load(str(landing))
     )
 
+
+def start_stream(
+    spark,
+    landing,
+    checkpoint: Path,
+    args,
+):
+    """Start a persistent streaming query."""
+
+    source = build_stream_source(
+        spark,
+        landing,
+        args,
+    )
+
+    query_name = (
+        KAFKA_QUERY_NAME
+        if args.source == "kafka"
+        else QUERY_NAME
+    )
+
     query_ready = Event()
     query_id = None
 
     def handle_batch(batch, batch_id):
+
         query_ready.wait()
 
         if query_id is None:
@@ -889,11 +1205,12 @@ def start_stream(
             batch_id=batch_id,
             query_id=query_id,
             late_minutes=args.late_minutes,
+            source=args.source,
         )
 
     query = (
         source.writeStream
-        .queryName(QUERY_NAME)
+        .queryName(query_name)
         .outputMode("append")
         .option(
             "checkpointLocation",
@@ -908,6 +1225,7 @@ def start_stream(
 
     try:
         query_id = UUID(str(query.id))
+
     finally:
         query_ready.set()
 
@@ -918,9 +1236,29 @@ def start_stream(
     )
 
     print(
+        f"SOURCE={args.source} "
         f"TRIGGER_SECONDS={args.trigger_seconds} "
-        f"MAX_FILES={args.max_files} "
         f"LATE_MINUTES={args.late_minutes}",
+        flush=True,
+    )
+
+    if args.source == "kafka":
+
+        print(
+            f"TOPIC={args.topic} "
+            f"MAX_OFFSETS={args.max_offsets or 'unlimited'}",
+            flush=True,
+        )
+
+    else:
+
+        print(
+            f"MAX_FILES={args.max_files}",
+            flush=True,
+        )
+
+    print(
+        f"CHECKPOINT={checkpoint}",
         flush=True,
     )
 
@@ -933,6 +1271,7 @@ def start_stream(
         print("STOP_REQUESTED", flush=True)
 
     finally:
+
         if query.isActive:
             query.stop()
 
@@ -951,18 +1290,23 @@ def main():
     )
 
     try:
-        if spark.conf.get("spark.sql.session.timeZone") != "UTC":
+        if spark.conf.get(
+            "spark.sql.session.timeZone"
+        ) != "UTC":
             raise RuntimeError(
                 "The Spark session must use UTC"
             )
 
         if args.check_only:
+
             validate_existing_files(
                 spark,
                 landing,
                 args,
             )
+
         else:
+
             start_stream(
                 spark,
                 landing,

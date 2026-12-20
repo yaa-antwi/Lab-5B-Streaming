@@ -6,15 +6,15 @@
 
 ## Context
 
-Nana needs shopper activity to become queryable within 30 seconds so that she can respond to changing demand during promotions.
+Nana needs shopper activity to become queryable within 30 seconds. She also wants to avoid paying for processing capacity that Kloud Kart does not need.
 
-The measured normal feed was approximately 26 events per second. The triple-volume workload was approximately 79 events per second.
+The original 60-file investigation contained 4,718 source records. At the configured delivery interval of three seconds per file, this represents approximately 26.21 events per second.
 
-The implementation must preserve malformed records, prevent repeated deliveries from inflating counts, handle conflicting event versions and late arrivals, and recover after interruption.
+I used 26 requested events per second for normal demand and 79 for approximately triple demand.
 
-Spark introduces runtime and operational costs. Its use needs to be justified against a simpler consumer that could write directly to PostgreSQL.
+The implementation must also preserve malformed records, prevent repeated deliveries from inflating counts, handle conflicting event versions and late arrivals, and recover after interruptions.
 
-Seven historical load tests were conducted using Spark 4.1.3 with two CPUs, 4 GiB container memory and 2 GB driver memory.
+I tested Spark 4.1.3 locally with two CPUs, 4 GiB container memory and 2 GiB driver memory. Each benchmark workload requested 60 seconds of generation and used a separate database, landing directory, checkpoint and streaming application.
 
 | Requested events/s | Achieved events/s | Median freshness | p95 freshness | Worst freshness | Target met? |
 |---:|---:|---:|---:|---:|---|
@@ -26,139 +26,89 @@ Seven historical load tests were conducted using Spark 4.1.3 with two CPUs, 4 Gi
 | 440 | 437.64 | 32.753 s | 52.971 s | 55.497 s | No |
 | 500 | 494.05 | 48.406 s | 73.478 s | 75.842 s | No |
 
-All seven historical workloads reconciled their source records, preserved valid event uniqueness and produced zero scoreboard differences.
+All seven workloads accounted for their generated source records and produced zero scoreboard differences after processing completed.
 
-Additional resource measurements were subsequently conducted at normal and triple demand using the same two-CPU and 4 GiB Spark allocation.
+The highest passing workload was 320 requested events per second. At 440 requested events per second, 193 of 334 files exceeded the freshness target. At 500, 325 of 379 files exceeded it.
 
-| Resource measurement | Normal | Triple |
+Outstanding work increased before the freshness requirement failed.
+
+| Requested events/s | End-to-end events/s | Outstanding records at delivery end |
+|---:|---:|---:|
+| 26 | 25.29 | 0 |
+| 79 | 74.70 | 312 |
+| 130 | 120.93 | 348 |
+| 260 | 198.22 | 3,894 |
+| 320 | 214.40 | 7,078 |
+| 440 | 229.59 | 14,125 |
+| 500 | 222.77 | 19,543 |
+
+I completed two additional resource-monitoring runs using the same Spark allocation.
+
+| Measurement | Normal demand | Triple demand |
 |---|---:|---:|
-| Mean sampled Spark CPU | 164.25% | 147.21% |
-| Peak sampled Spark CPU | 204.42% | 203.56% |
-| Mean CPU allocation used | 82.13% | 73.61% |
+| Requested events/s | 26 | 79 |
+| Achieved generator events/s | 25.88 | 78.06 |
+| End-to-end events/s | 24.32 | 73.26 |
+| Worst freshness | 24.298 s | 21.103 s |
+| Mean Spark CPU allocation used | 82.13% | 73.61% |
 | Peak sampled Spark memory | 1,148.93 MiB | 1,337.34 MiB |
-| Observed memory headroom | 2,947.07 MiB | 2,758.66 MiB |
+| Resource samples | 23 | 23 |
+| Final outstanding records | 0 | 0 |
+| Scoreboard differences | 0 | 0 |
 
-Both additional workloads met the 30-second freshness requirement, reconciled all source occurrences and cleared their remaining backlogs.
+Both additional workloads met the freshness requirement. The measurements show substantial CPU use with memory remaining available under the tested conditions.
 
-The normal workload achieved 25.88 generated events per second against a request of 26. The triple workload achieved 78.06 against a request of 79.
-
-The historical benchmark establishes an operating boundary for the tested configuration. The highest passing workload was 320 requested events per second, while 440 and 500 events per second failed the freshness requirement.
+The resource-monitoring runs were separate executions. Their freshness measurements differ from the original benchmark because processing conditions and measurement overhead can vary between runs.
 
 ## Decision
 
-Retain the existing Spark Structured Streaming application and PostgreSQL transaction design for the current workload and projected triple-volume demand.
-
-Review processing capacity before accepting sustained workloads approaching 260 events per second or higher. Do not rely on the existing configuration for workloads at or above the demonstrated 440 events per second failure point.
+I will retain the existing Spark Structured Streaming implementation and PostgreSQL transaction design for normal and approximately triple demand without increasing the current resource allocation. I will review processing capacity before accepting sustained workloads approaching 260 events per second and reject the current configuration for workloads at the demonstrated 440 events per second failure point.
 
 ## Alternatives considered
 
-### Alternative A: Python file consumer with PostgreSQL
+### Alternative A: Continuous Python file consumer with PostgreSQL
 
-- **How it would work:** A continuously running Python process would discover completed files, parse CSV records, validate events and transfer batches through PostgreSQL COPY. It would reuse the existing transactional duplicate, conflict, quarantine and scoreboard rules. A persistent file-processing record would support restart recovery.
-- **Why it is attractive:** The normal workload is modest. A single consumer could reduce runtime dependencies, memory requirements and startup overhead. PostgreSQL already performs much of the write-safety work.
-- **Why rejected:** Replacing the working application would require implementing and validating file discovery, recovery, incomplete transfers and equivalent transformation behaviour. The current implementation already meets the measured normal and triple-volume requirements. A Python consumer remains a credible option for a smaller deployment, but its comparative throughput, peak memory and recovery performance have not been measured.
+- **How it would work:** A continuously running Python process would discover completed files, parse and validate records, transfer them using PostgreSQL COPY and reuse the existing transaction, duplicate protection, quarantine and scoreboard logic. It would maintain durable processing progress for recovery.
+- **Why it is attractive:** At approximately 26 events per second, the individual files are small. A lightweight consumer could reduce runtime dependencies, startup overhead and operational complexity. Batched database writes could also make this approach practical at approximately triple demand.
+- **Why rejected:** Replacing the existing implementation would require building and verifying equivalent file discovery, recovery, transformation and replay behaviour. The current application already meets the measured normal and triple-demand requirements. The alternative's comparative throughput, memory consumption and recovery performance have not been measured.
 
-### Alternative B: Scheduled batch processing
+### Alternative B: Poll the landing folder every minute
 
-- **How it would work:** A scheduled process would periodically scan the landing directory and submit available files to PostgreSQL.
-- **Why it is attractive:** The existing batch processing functions could be reused with limited additional infrastructure.
-- **Why rejected:** Scheduling delay and process startup would consume part of the 30-second freshness allowance. Overlapping executions and interrupted runs would also require additional coordination. The brief requires a continuously running streaming query.
+- **How it would work:** A scheduled process would inspect the landing directory once per minute and process newly discovered files.
+- **Why it is attractive:** The implementation would be straightforward to schedule and maintain.
+- **Why rejected:** A file arriving immediately after a scheduled check could wait almost 60 seconds before processing begins. This already exceeds Nana's 30-second requirement.
 
-### Alternative C: Spark with an additional message broker
+### Alternative C: Introduce a message broker immediately
 
-- **How it would work:** Incoming shopper events would first be published to a message broker, and Spark would consume the events from that broker before writing them to PostgreSQL.
-- **Why it is attractive:** A broker can separate producers and consumers, retain messages and support multiple independent consumers.
-- **Why rejected:** The current feed already arrives as completed files. The existing streaming application uses persistent checkpoints, replay protection and transactional database writes. No demonstrated requirement for multiple independent consumers or a separate message queue justifies the additional infrastructure and operational cost.
+- **How it would work:** Publish shopper events to a queue and consume them through a streaming application.
+- **Why it is attractive:** A queue could support independent consumers, retained messages and controlled replay.
+- **Why rejected:** The current measurements do not establish a need for additional messaging infrastructure. A broker would introduce operating and recovery responsibilities while leaving database processing and duplicate protection necessary.
 
 ### Alternative D: Increase processing resources immediately
 
-- **How it would work:** Allocate additional CPU and memory to the existing Spark application.
-- **Why it is attractive:** Additional resources could reduce processing time if computation or memory pressure is the limiting factor.
-- **Why rejected:** Normal and triple-volume demand already meet the target. The current ten-file admission limit and database transfer path also influence throughput. Additional hardware would introduce cost without establishing which constraint it resolves.
+- **How it would work:** Allocate additional CPU or memory to the existing streaming application.
+- **Why it is attractive:** Additional resources could improve processing headroom under higher demand.
+- **Why rejected:** The existing allocation met the normal and triple-demand targets. The experiments did not isolate the contribution of file admission, parsing, driver transfer and database processing to the higher-rate failures. Increasing resources without identifying the constraint could introduce unnecessary cost.
 
 ## Consequences
 
-- **What this buys:** A tested continuous ingestion path, checkpoint recovery, shared transformation rules and demonstrated capacity at three times normal demand. The existing implementation also supports duplicate-safe replay and transactional scoreboard updates. Re-uploading 2,496 source occurrences preserved raw event contents, quarantine contents, valid events and scoreboard results.
-- **What this costs:** Spark requires a JVM, additional memory, checkpoint management and operational knowledge. The database transfer also depends on the driver processing records incrementally. The implementation is more complex than a single Python consumer.
-- **What it costs the client if I am wrong:** An unnecessarily complex platform increases operating and maintenance costs. Insufficient capacity leaves Nana working with stale promotional figures. At 500 events per second, 325 of 379 files missed the freshness target despite eventual reconciliation.
-- **What would make me revisit this:** Sustained demand approaching 260 events per second, growing outstanding records, repeated freshness alerts, infrastructure cost pressure or evidence that a simpler consumer meets the same correctness and recovery requirements at lower total cost.
+- **What this buys:** A working continuous ingestion application with checkpoint recovery, tested duplicate protection, transactional scoreboard updates and demonstrated short-duration performance at approximately triple demand.
+- **What this costs:** Spark requires a JVM, memory allocation, checkpoint management and operational knowledge. Records also pass through the driver before database application. A simpler consumer could require fewer resources at the current volume.
+- **What it costs the client if I am wrong:** An unnecessarily complex implementation increases maintenance costs. Insufficient processing capacity leaves Nana working with outdated promotion figures. At 500 requested events per second, 325 of 379 files missed the freshness target.
+- **What would make me revisit this:** Sustained demand approaching 260 events per second, growing outstanding work, repeated freshness breaches, increased infrastructure costs or evidence that a simpler consumer delivers equivalent correctness and recovery at lower total cost.
 
 ## What this survives
 
-The normal and triple-demand tests show that the existing configuration meets the 30-second requirement at the measured operating volumes. The seven historical workloads also establish that the configuration meets the requirement through 320 requested events per second, although outstanding records increase considerably at the higher passing rates.
+**Today's demand.** The existing implementation met the freshness and correctness requirements at approximately 26 events per second. For a new deployment at this volume, I would evaluate a lightweight continuous Python consumer first because the current volume alone does not establish a need for distributed processing.
 
-The implementation also has evidence beyond throughput testing.
+**Triple demand.** Both measured triple-demand workloads met the 30-second requirement using the existing two CPUs and 4 GiB of Spark container memory. I would retain the current allocation without purchasing additional capacity.
 
-**Repeated delivery and replay**
+**Higher demand.** At 260 requested events per second, 3,894 source occurrences remained outstanding when delivery ended. At 320, the worst freshness reached 28.914 seconds and 7,078 records remained outstanding.
 
-A deliberate replay of 2,496 source occurrences preserved raw event contents, quarantine contents, valid events and published scoreboard results. This supports the decision to retain the existing batch identity and event-level duplicate protection.
+I would require a capacity review before accepting sustained demand approaching 260 events per second. At 440 requested events per second, the measured workload failed the freshness requirement, changing my recommendation from retaining the current configuration to investigating and correcting the processing constraint before deployment at that rate.
 
-**Unexpected application interruption**
+The short-duration passing and failing measurements place the observed freshness boundary between 320 and 440 requested events per second. They do not establish a sustainable maximum or an exact crossover point between Spark and a simpler consumer.
 
-A genuine laptop shutdown was followed by successful recovery using the original checkpoint.
+**A queue replacing the folder.** Spark can retain its streaming execution model, while the source reader and progress tracking would change. The existing parsing, event identity, transaction and scoreboard rules remain relevant. A queue would not automatically remove the measured processing constraint.
 
-| Measurement | Before shutdown | After recovery |
-|---|---:|---:|
-| Source occurrences | 4,718 | 4,718 |
-| Committed batches | 6 | 6 |
-| Latest batch ID | 5 | 5 |
-| Raw event versions | 4,670 | 4,670 |
-| Quarantined records | 22 | 22 |
-| Valid events | 4,647 | 4,647 |
-| Scoreboard activities | 4,647 | 4,647 |
-
-The original query identity was preserved. The application subsequently processed another 515 source records.
-
-This demonstrates checkpoint recovery after an unexpected shutdown. It does not establish that the shutdown happened during an active database write, so it is supporting recovery evidence rather than a completed instructor-directed mid-batch incident drill.
-
-**Freshness monitoring and recovery**
-
-The independent freshness monitor detected an outstanding file at 32.8 seconds, delivered an alert to the operations inbox and subsequently sent a recovery notification using the same incident identifier.
-
-The monitor used a 30-second threshold and a five-second checking interval.
-
-Following recovery, the system contained:
-
-- 108 physical landing files.
-- 108 completed files.
-- 24 committed database batches.
-- 8,503 reconciled source occurrences.
-- 5,908 valid events with 5,908 unique identifiers.
-- 4,996 views.
-- 746 cart additions.
-- 166 purchases.
-- Zero outstanding files.
-
-The latest batch contained 116 source records: 113 accepted events and three quarantined records. The scoreboard increased by exactly 113 activities.
-
-The observed incident duration was 255.2 seconds. This includes the deliberate waiting period before restarting ingestion and is not the time Spark required to process the additional records.
-
-**Higher demand**
-
-At 260 events per second, 3,894 records remained outstanding when generation stopped. At 320 events per second, the worst delay reached 28.914 seconds and 7,078 records remained outstanding.
-
-At 440 events per second, 193 of 334 files exceeded the freshness target. At 500 events per second, 325 of 379 files exceeded it.
-
-The observed one-minute freshness boundary lies between 320 and 440 requested events per second. This is a boundary for the tested hardware and configuration, not a universal Spark capacity limit.
-
-**Late and conflicting events**
-
-The database classifies incoming records into new, duplicate, conflicting and quarantined outcomes. Batch reconciliation checks that these outcomes account for every source occurrence.
-
-When an event ID becomes disputed, previously accepted versions are withdrawn from the valid-events view. The affected scoreboard minutes are recalculated from the remaining accepted events rather than incrementing previous totals.
-
-**A change to a queue**
-
-The normalisation, event identity, conflict handling, quarantine and transactional scoreboard rules remain applicable.
-
-File discovery and file-position tracking would need to be replaced with topic, partition and offset handling. The new source would require its own checkpoint and replay verification.
-
-**When the recommendation changes**
-
-For a new deployment restricted to approximately 26 events per second, I would evaluate a lightweight Python consumer first because the current volume alone does not require distributed processing.
-
-For the existing deployment, I would retain the proven implementation through the measured triple-volume workload.
-
-At sustained demand approaching 260 events per second, I would require a capacity review because outstanding records and freshness times are already increasing. At 440 events per second and above, I would reject the current configuration for the 30-second service requirement.
-
-The alternative Python consumer was evaluated as a design option. Its maximum throughput, peak memory and recovery performance have not been measured. Therefore, the exact volume at which Python becomes preferable to Spark has not been established.
+**Verdict.** Spark is justified for retaining the existing tested implementation. Current demand alone does not justify purchasing a larger cluster or introducing additional infrastructure.

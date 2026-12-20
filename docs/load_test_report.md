@@ -2,20 +2,71 @@
 
 ## Target
 
-Determine how much incoming shopper activity the pipeline can process while keeping Nana's scoreboard within 30 seconds of file arrival.
+Determine how much incoming shopper activity the existing system can process while keeping Nana's scoreboard within 30 seconds of file arrival.
 
-Identify the workload at which freshness fails and verify that increased demand does not introduce missing records, duplicate events or incorrect scoreboard counts.
+The test covers normal demand, approximately three times normal demand and progressively larger workloads until the freshness requirement fails.
+
+Each workload must also account for every generated source occurrence, preserve accepted event uniqueness and reconcile the published scoreboard against accepted activity.
 
 ## Method
 
-- **Hardware / container spec:** Spark 4.1.3 running in local mode with two CPUs, 4 GiB container memory and 2 GB driver memory. PostgreSQL 16.16 used 256 MB shared buffers and 4 MB work memory. The generator ran on the host machine.
-- **What was timed, from which event to which event:** Elapsed time from publishing a completed CSV into the isolated landing directory until its committed records became visible through the raw event or quarantine table. The database applies event and scoreboard changes in the same transaction. Scoreboard accuracy was independently verified after processing.
-- **Runs, warm or cold, and which figure is reported:** Seven historical workloads using cohort_1, each requesting 60 seconds of generation. Every workload started with a separate database, landing directory, checkpoint and Spark application. The first micro-batch was included. Results report the median, nearest-rank p95 and worst observed freshness.
-- **Configuration:** Three-second triggers, ten files per trigger, a 30-minute late-arrival threshold and a one-second polling interval. The runner allowed up to 180 seconds for outstanding records to clear.
-- **Additional resource measurements:** Two subsequent isolated workloads at 26 and 79 requested events per second sampled Spark and PostgreSQL CPU and memory consumption. Both requested 60 seconds of generation and collected 23 resource samples. The same two-CPU and 4 GiB Spark allocation was used.
-- **How to reproduce:** Start the database and Spark containers, leave the normal streaming application stopped and run the historical load-test commands from the project root.
+- **Hardware / container spec:** Spark 4.1.3 running locally with two CPUs, 4 GiB container memory and 2 GiB driver memory. PostgreSQL 16.16 used 256 MB shared buffers and 4 MB work memory. The generator ran on the host machine.
+- **What was timed, from which event to which event:** I measured elapsed time from immediately before publishing a completed file into the isolated landing directory until its filename became visible through a committed raw event or quarantine record. Event and scoreboard changes are committed together. I independently reconciled the scoreboard after processing.
+- **Runs, warm or cold, and which figure is reported:** Seven benchmark workloads, each requesting 60 seconds of generation. Each workload started a separate Spark application with an empty database, landing directory and checkpoint. Application startup completed before generation began. The first processing micro-batch was included. I reported the median, nearest-rank p95 and worst file freshness.
+- **How to reproduce:** Start the database and Spark containers, stop the normal streaming application and run the isolated load-test commands from the project root.
 
-Historical normal-demand command:
+The original 60-file sample contained 4,718 records. At the normal delivery interval of three seconds per file, this corresponds to approximately 26.21 events per second.
+
+I selected 26 events per second as the normal-demand benchmark and 79 events per second as the approximate triple-demand benchmark. The higher workloads tested the effect of further increases in demand.
+
+### Processing configuration
+
+| Setting | Value |
+|---|---|
+| Cohort | cohort_1 |
+| Spark CPUs | 2 |
+| Spark container memory | 4 GiB |
+| Spark driver memory | 2 GiB |
+| Requested generation period | 60 seconds |
+| Streaming trigger | 3 seconds |
+| Maximum files per trigger | 10 |
+| Late-arrival threshold | 30 minutes |
+| Database polling interval | 1 second |
+| Freshness target | 30 seconds |
+| Maximum backlog clearance period | 180 seconds |
+| Application startup timeout | 120 seconds |
+
+Each workload used a separate database, landing directory, checkpoint and streaming application.
+
+The runner compared the original database counts and protected file metadata before and after each test. Temporary test resources were removed after execution unless explicitly retained for investigation.
+
+### Measurement definitions
+
+| Measurement | Calculation |
+|---|---|
+| Requested events/s | Generator target supplied for the workload |
+| Achieved events/s | Generated source occurrences divided by observed generation time |
+| End-to-end events/s | Committed source occurrences divided by total observed workload time |
+| File freshness | Time from file publication to observed database visibility |
+| Outstanding records | Generated occurrences less committed occurrences at the end of delivery |
+| Backlog clearance time | Time from the end of delivery until completion was confirmed |
+| Freshness miss | A measured file taking more than 30 seconds to become visible |
+
+### Reproduction instructions
+
+Start the required services.
+
+```powershell
+docker compose up -d --wait db spark
+```
+
+Confirm the normal streaming application is stopped before beginning the isolated workload.
+
+```powershell
+docker compose top spark
+```
+
+Run the normal-demand workload.
 
 ```powershell
 python .\tests\run_load_test.py `
@@ -31,27 +82,41 @@ python .\tests\run_load_test.py `
     --startup-timeout 120
 ```
 
-Repeat sequentially with `--rate` set to 79, 130, 260, 320, 440 and 500. Keep all other settings unchanged.
+Repeat the command sequentially with the following requested rates, leaving the remaining settings unchanged.
 
-The historical runner creates and removes its own test resources and checks the original database counts and file metadata after each workload.
+| Workload | Requested events/s |
+|---|---:|
+| Normal demand | 26 |
+| Approximately triple demand | 79 |
+| Increased demand | 130 |
+| High demand | 260 |
+| Stress test | 320 |
+| Stress test | 440 |
+| Stress test | 500 |
 
-The additional normal-demand resource measurement was executed using:
+Allow each workload to finish and verify its cleanup before starting the next.
+
+A workload exceeding the freshness target returns a failed freshness result. Review its source reconciliation, scoreboard verification and cleanup separately to distinguish a capacity failure from a processing failure.
+
+The current runner also samples container resource consumption. Two additional resource-monitoring runs were completed using the following commands.
 
 ```powershell
-python .\tests\run_load_test.py --cohort cohort_1 --rate 26 --seconds 60
+python .\tests\run_load_test.py `
+    --cohort cohort_1 `
+    --rate 26 `
+    --seconds 60
 ```
-
-The additional triple-demand resource measurement was executed using:
 
 ```powershell
-python .\tests\run_load_test.py --cohort cohort_1 --rate 79 --seconds 60
+python .\tests\run_load_test.py `
+    --cohort cohort_1 `
+    --rate 79 `
+    --seconds 60
 ```
-
-The two additional workloads were executed sequentially. The revised runner sampled Docker resource consumption during processing and checked temporary resource cleanup and the original database and file baselines.
 
 ## Results
 
-### Historical seven-workload benchmark
+### Seven-workload benchmark
 
 | Scenario | Runs | Median | p95 | Worst | Target met? |
 |---|---|---:|---:|---:|---|
@@ -63,9 +128,15 @@ The two additional workloads were executed sequentially. The revised runner samp
 | 440 events/s | 1 run, 334 files | 32.753 s | 52.971 s | 55.497 s | No |
 | 500 events/s | 1 run, 379 files | 48.406 s | 73.478 s | 75.842 s | No |
 
-The corresponding throughput and backlog measurements were:
+The normal and triple-demand workloads met the freshness target. At approximately triple demand, all 61 files became visible within 16.970 seconds.
 
-| Requested events/s | Achieved events/s | End-to-end events/s | Outstanding records | Time to confirm completion | Files over 30 s |
+The highest passing workload was 320 requested events per second. Its slowest file became visible after 28.914 seconds, leaving 1.086 seconds before the target was exceeded.
+
+At 440 requested events per second, 193 of 334 files exceeded the target. At 500 requested events per second, 325 of 379 files exceeded it.
+
+### Throughput and outstanding work
+
+| Requested events/s | Achieved events/s | End-to-end events/s | Outstanding records | Clearance time | Files over 30 s |
 |---:|---:|---:|---:|---:|---:|
 | 26 | 25.71 | 25.29 | 0 | 1.061 s | 0 |
 | 79 | 77.59 | 74.70 | 312 | 2.414 s | 0 |
@@ -75,13 +146,15 @@ The corresponding throughput and backlog measurements were:
 | 440 | 437.64 | 229.59 | 14,125 | 54.801 s | 193 |
 | 500 | 494.05 | 222.77 | 19,543 | 73.946 s | 325 |
 
-The pipeline met the freshness target at normal and triple demand. At triple demand, all 61 files became visible within 16.970 seconds.
+Outstanding work increased substantially from 260 requested events per second.
 
-The highest passing workload in the historical benchmark was 320 requested events per second. At 440 events per second, 193 of 334 files exceeded the target. At 500 events per second, 325 of 379 files exceeded it.
+At 320 requested events per second, the generator delivered 317.56 events per second while end-to-end processing averaged 214.40 events per second. The pipeline still met the freshness target during the short workload, but 7,078 source occurrences remained outstanding when delivery ended.
 
-The observed one-minute freshness boundary lies between 320 and 440 requested events per second.
+At 440 and 500 requested events per second, the pipeline fell behind sufficiently for the freshness requirement to fail.
 
-The historical source reconciliation and scoreboard results were:
+The generator achieved 494.05 events per second against a request of 500. The experiment therefore demonstrated a processing freshness failure before establishing a generator ceiling.
+
+### Source and scoreboard reconciliation
 
 | Requested events/s | Generated rows | Committed rows | Unaccounted rows | Scoreboard differences |
 |---:|---:|---:|---:|---:|
@@ -93,11 +166,17 @@ The historical source reconciliation and scoreboard results were:
 | 440 | 26,466 | 26,466 | 0 | 0 |
 | 500 | 30,000 | 30,000 | 0 | 0 |
 
-All seven historical workloads preserved valid event uniqueness and reconciled the published scoreboard against independently aggregated valid events.
+All seven workloads accounted for every generated source occurrence and preserved valid event uniqueness.
 
-### Additional normal and triple-demand measurements
+The published scoreboard matched independently aggregated accepted events after each workload completed.
 
-These two tests were executed after the historical seven-workload benchmark. They used the revised runner with resource monitoring enabled.
+The two highest workloads failed the freshness requirement while preserving the final source reconciliation and scoreboard counts.
+
+### Additional resource-monitoring runs
+
+I repeated the normal and triple-demand workloads using the revised runner with container resource monitoring enabled.
+
+These measurements were collected separately from the seven-workload benchmark.
 
 | Measurement | Normal demand | Triple demand |
 |---|---:|---:|
@@ -111,100 +190,106 @@ These two tests were executed after the historical seven-workload benchmark. The
 | Committed rows | 1,622 | 4,837 |
 | Files delivered | 20 | 61 |
 | Files measured | 20 | 61 |
-| Backlog at delivery end | 102 | 225 |
+| Outstanding records at delivery end | 102 | 225 |
 | Backlog clearance time | 4.002 s | 4.068 s |
 | Final backlog | 0 | 0 |
 | Median freshness | 12.530 s | 7.019 s |
 | p95 freshness | 21.300 s | 18.345 s |
 | Worst freshness | 24.298 s | 21.103 s |
-| Freshness target misses | 0 | 0 |
-| Duplicate rows | 6 | 26 |
-| Conflicting rows | 4 | 12 |
-| Quarantined rows | 7 | 22 |
-| Valid events retained | 1,601 | 4,764 |
+| Freshness misses | 0 | 0 |
+| Duplicate occurrences | 6 | 26 |
+| Incoming conflicting occurrences | 4 | 12 |
+| Quarantined occurrences | 7 | 22 |
+| Final valid events | 1,601 | 4,764 |
 | Scoreboard differences | 0 | 0 |
-| Overall load test | PASS | PASS |
+| Overall result | PASS | PASS |
 
-Both workloads met the 30-second freshness requirement. Every delivered file was measured, all generated source rows were accounted for by database batch reconciliation, and both workloads cleared their remaining backlog.
+Both additional workloads met the freshness target and cleared their outstanding records.
 
-The database classifies each incoming source occurrence into one of four outcomes: new event, duplicate, conflict or quarantine. The database checks that the four outcomes account for every source occurrence before committing the batch.
+The database classifies each incoming source occurrence as new, duplicate, conflicting or quarantined. A previously accepted event can subsequently become disputed and be removed from eligible activity.
 
-Cumulative `new_events` and final retained `valid_events` are different measurements. When an event ID becomes disputed, previously accepted versions are withdrawn from the valid-events view.
+For normal demand, 1,605 initially new events became 1,601 final valid events. For triple demand, 4,777 initially new events became 4,764 final valid events.
 
-The normal workload reported a difference of four between cumulative new events and retained valid events, matching its four reported conflicts. The triple workload reported a difference of thirteen against twelve reported conflicts. Its temporary test database was removed after successful execution, so the individual record responsible for the additional difference of one cannot be independently traced from the retained results.
+The final eligible count therefore depends on the outcome of the complete workload, including later conflicts.
 
-Both source reconciliation checks passed. This qualification is retained to avoid presenting cumulative batch classifications as an exact count of final retained events.
-
-### Additional CPU and memory measurements
-
-Spark was allocated two CPUs and 4 GiB of memory for both workloads.
+### CPU and memory consumption
 
 | Resource measurement | Normal demand | Triple demand |
 |---|---:|---:|
+| Spark allocated CPUs | 2 | 2 |
+| Spark allocated memory | 4,096 MiB | 4,096 MiB |
 | Spark mean sampled CPU | 164.25% | 147.21% |
 | Spark peak sampled CPU | 204.42% | 203.56% |
 | Spark mean CPU allocation used | 82.13% | 73.61% |
 | Spark peak sampled memory | 1,148.93 MiB | 1,337.34 MiB |
 | Spark observed memory headroom | 2,947.07 MiB | 2,758.66 MiB |
-| Spark samples | 23 | 23 |
+| Spark resource samples | 23 | 23 |
 | Observation period | 63.921 s | 66.351 s |
 | PostgreSQL mean sampled CPU | 19.59% | 17.86% |
 | PostgreSQL peak sampled CPU | 42.15% | 42.25% |
 | PostgreSQL peak sampled memory | 77.27 MiB | 83.64 MiB |
-| PostgreSQL samples | 23 | 23 |
-| Resource sample errors | 0 | 0 |
+| PostgreSQL resource samples | 23 | 23 |
+| Resource sampling errors | 0 | 0 |
 
 The normal workload used an average of 82.13% of the allocated Spark CPU capacity. Triple demand used 73.61%.
 
-Peak sampled Spark memory increased from 1,148.93 MiB to 1,337.34 MiB while the allocation remained 4,096 MiB. The corresponding observed memory headroom was 2,947.07 MiB and 2,758.66 MiB.
+Peak sampled Spark memory increased by 188.41 MiB under triple demand. More than 2,700 MiB of the allocation remained available at the highest observed memory measurement in both runs.
 
-The measurements show that CPU was under greater pressure than memory during these two short workloads. The peak sampled CPU values slightly exceeded 200%, the nominal two-core allocation expressed as a percentage. These are retained as reported Docker measurements rather than capped.
+CPU showed greater pressure than memory during these two workloads. The measurements do not establish the cause of the higher-rate freshness failures.
 
-PostgreSQL resource consumption remained comparatively stable across the two workloads.
+Both additional tests confirmed successful temporary resource cleanup and preservation of the original database counts and protected file metadata.
 
-Both additional resource tests reported zero sampling errors, successful removal of their temporary Spark containers, databases and directories, and preservation of the original database and file baselines.
+### Capacity assessment
+
+The existing resource allocation met the freshness requirement at normal and approximately triple demand.
+
+The documented short-duration freshness boundary lies between 320 and 440 requested events per second. The exact breaking point was not established.
+
+I recommend reviewing processing capacity before accepting sustained workloads approaching 260 events per second. At that workload, 3,894 records remained outstanding when delivery ended, despite every measured file meeting the target.
+
+The existing results support retaining the current allocation for the measured normal and triple-demand workloads.
 
 ## Before / after
 
-### Historical normal versus triple demand
+The comparison below uses the original normal and triple-demand benchmark runs.
 
-| Query / stage | Before: 26 events/s | After: 79 events/s | Change |
+| Query / stage | Before | After | Change |
 |---|---:|---:|---:|
-| Achieved generator rate | 25.71 events/s | 77.59 events/s | +51.88 events/s |
+| Requested events/s | 26 | 79 | +53 |
+| Achieved generator events/s | 25.71 | 77.59 | +51.88 |
+| End-to-end events/s | 25.29 | 74.70 | +49.41 |
 | Median freshness | 4.891 s | 5.148 s | +0.257 s |
 | p95 freshness | 13.028 s | 15.111 s | +2.083 s |
 | Worst freshness | 13.163 s | 16.970 s | +3.807 s |
 | Files exceeding 30 seconds | 0 | 0 | 0 |
+| Unaccounted source occurrences | 0 | 0 | 0 |
 | Scoreboard differences | 0 | 0 | 0 |
 
-### Additional resource comparison
+The additional resource-monitoring runs produced the following comparison.
 
-| Query / stage | Normal | Triple | Change |
+| Query / stage | Before | After | Change |
 |---|---:|---:|---:|
 | Generated rows | 1,622 | 4,837 | +3,215 |
-| End-to-end throughput | 24.32 events/s | 73.26 events/s | +201.2% |
-| Spark mean CPU | 164.25% | 147.21% | -17.04 percentage points |
-| Spark peak CPU | 204.42% | 203.56% | -0.86 percentage points |
-| Spark peak memory | 1,148.93 MiB | 1,337.34 MiB | +188.41 MiB |
-| Observed memory headroom | 2,947.07 MiB | 2,758.66 MiB | -188.41 MiB |
+| End-to-end events/s | 24.32 | 73.26 | +48.94 |
+| Spark mean sampled CPU | 164.25% | 147.21% | -17.04 percentage points |
+| Spark peak sampled memory | 1,148.93 MiB | 1,337.34 MiB | +188.41 MiB |
 | Worst freshness | 24.298 s | 21.103 s | -3.195 s |
-| Backlog clearance | 4.002 s | 4.068 s | +0.066 s |
+| Backlog clearance time | 4.002 s | 4.068 s | +0.066 s |
 
-The additional tests processed approximately three times as many source records in approximately the same total runtime without changing the allocated CPU or memory.
+The additional triple-demand workload processed approximately three times the source occurrences within a similar total runtime and the same resource allocation.
 
-The lower average CPU measurement at triple demand does not prove that increasing demand reduces CPU requirements. These are individual short-duration samples and may be influenced by batch composition and processing timing.
+The lower sampled average CPU and freshness figures at triple demand do not establish that increasing demand improves performance. Individual runs can differ because of file composition, batch timing and scheduling.
 
 ## Caveats
 
-- Each historical workload ran once with approximately one minute of generation. The results establish short-duration performance rather than indefinite sustained capacity.
-- Each historical workload included initial micro-batch processing overhead. The separate landed-to-queryable freshness report covers an already-running application.
-- The additional resource tests used a different runner and measurement setup from the historical seven-workload benchmark. Their latency figures must not be substituted for the original seven benchmark results.
+- The normal-demand reference was calculated from the original sample size and the configured three-second delivery interval. The original profiling sample was generated without normal pacing.
+- Each benchmark workload ran once with approximately one minute of generation. These measurements establish short-duration behaviour. They do not establish indefinite sustainable capacity.
+- The first processing micro-batch was included. The separate freshness report covers an already-running application.
+- The additional resource-monitoring runs used a revised runner. Their measurements are reported separately from the original benchmark.
 - Database polling introduces observation delay.
-- The ten-file admission limit may constrain throughput. The experiments do not isolate its contribution from parsing, database writes or other processing costs.
-- The generator approached the requested rates in both historical and additional tests. The additional tests achieved 25.88 events/s against 26 requested and 78.06 events/s against 79 requested.
-- CPU and memory peaks are sampled observations, not guaranteed absolute peaks.
-- PostgreSQL resource measurements cover the entire database container, not only the isolated test database.
-- Resource monitoring covers workload processing and completion, not application startup.
-- The measured freshness boundary applies to this hardware allocation, file distribution and processing configuration. The highest passing historical workload was 320 events/s, while 440 events/s failed.
-- The additional triple-demand test passed with 4,837 generated and committed rows, but its final retained valid-event count differs from cumulative new-event classification by thirteen. Source reconciliation passed; the individual-record explanation for the additional difference of one was not recoverable after temporary database cleanup.
-- The tests do not establish the maximum possible capacity of Spark or the performance of an alternative processing engine.
+- File visibility was established through committed raw or quarantine records. Source and scoreboard reconciliation were checked after processing.
+- The ten-file admission limit may constrain throughput. The experiments did not isolate its contribution from parsing, database writes or other processing costs.
+- CPU and memory measurements are sampled observations. Peak CPU readings slightly exceeded the nominal two-core reporting percentage and have been retained as observed.
+- PostgreSQL resource measurements cover the database container as a whole.
+- The additional triple-demand run recorded thirteen fewer final valid events than cumulative new events and twelve incoming conflicting occurrences. The temporary database was removed after execution. The remaining one-record classification difference cannot be traced independently from the retained aggregate results.
+- The results apply to the stated local hardware and processing configuration. No alternative processing engine was benchmarked.

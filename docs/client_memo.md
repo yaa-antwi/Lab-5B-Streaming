@@ -2,45 +2,41 @@
 
 **From:** Data Engineer  
 **Date:** 20 December 2026  
-**Subject:** Promotion results, reliable live shopper figures and operating costs
+**Subject:** Live shopper activity and readiness for the next promotion
 
 ## What I found
 
-All 74 historical promotions recorded higher views, cart additions, purchases, orders and sales after discounts than comparable ordinary periods. Across the 72 flash sales, the median number of orders was approximately 16 times the usual number for comparable periods.
+Your team can monitor shopper activity during a promotion and investigate unexpected changes while there is still time to act.
 
-The live shopper trial also shows that activity differs by category. In the independently reconciled sample, Appliances recorded 40 purchases from 904 views, while Fashion recorded 19 from 893 views. These are event-count comparisons, not customer conversion rates.
+In the initial trial, 4,647 eligible shopper actions included 3,940 product views, 581 cart additions and 126 purchases.
 
-Finance's corrections reduced reported sales for the 17 March 2026 Fashion promotion FS2603A from GHS 2,731,858.69 to GHS 2,394,819.13, a reduction of GHS 337,039.56. The corrected figure still exceeded its ordinary comparison average.
+Appliances recorded 40 purchases from 904 views, compared with 19 purchases from 893 Fashion views. Fashion deserves investigation before the next offer. These figures describe recorded activity and cannot establish why individual shoppers abandoned a purchase.
 
-**Re-upload risk: No, the tested re-upload and replay did not inflate the accepted event records or scoreboard totals.** The replay of 2,496 source occurrences preserved the verified results. Repeated and conflicting records were handled separately rather than counted as additional accepted activity.
+The historical review also found that Finance's corrections reduced reported sales for the 17 March 2026 Fashion promotion by GHS 337,039.56. Promotion decisions should use the corrected figures.
 
 ## What I built
 
 | What you asked for | Status | Evidence |
 |---|---|---|
-| Live views, cart additions and purchases by category | Complete in testing | Published category-minute figures independently reconstructed from accepted events. |
-| Reporting within 30 seconds | Met at normal and triple demand | Normal and 79-events-per-second tests passed; the highest passing tested workload was 320 requested events per second. |
-| Protection against repeated deliveries | Passed in tested replay | 2,496 replayed source occurrences did not inflate accepted events or scoreboard totals. |
-| Recovery when processing stops | Demonstrated | Existing checkpoint recovered the interrupted application; records reconciled after restart. |
-| Warning when figures become stale | Demonstrated | Operations received an alert and a recovery notification. |
-| Explanation of published figures | Implemented; integration checks continuing | SCOREBOARD RECEIPT reconstructs a selected category-minute and traces accepted events to source files. |
+| Live activity by category and minute | Delivered | Published views, cart additions and purchases matched the underlying accepted activity. |
+| Figures available within 30 seconds | Met in normal and triple-demand trials | All ten files in the running-system trial became available within 2.645 seconds. |
+| Protection against repeated deliveries | Passed | Re-uploading 2,496 records left accepted activity and scoreboard counts unchanged. |
+| Handling of delayed activity | Delivered | Valid delayed events update the period in which the shopper acted. |
+| Warning when figures become stale | Demonstrated | Operations received a warning and a recovery message during a controlled interruption. |
+| An explanation for unexpected figures | Delivered | The analyst verified 40 purchases against 1,452 distinct shopper actions across 60 files. |
 
 ## What I recommend
 
-**No, Kloud Kart does not need to rent a larger cluster now.** The existing allocation of two CPUs and 4 GB of container memory met the 30-second target at normal and three-times-normal demand. The target also held at 320 requested events per second, although the worst observed delay was 28.914 seconds.
+**Can re-uploading the same records inflate the scoreboard? No.** The tested re-upload left both the stored shopper activity and the published counts unchanged. Disputed records are excluded until their correct version can be established.
 
-At 440 requested events per second, the target failed. I recommend keeping the current arrangement for the expected workload and reviewing capacity before accepting sustained demand approaching that level.
+**Do we need to pay for a larger system now? No.** The existing resources met the reporting target at normal and approximately three times normal demand. Review capacity before sustained demand approaches 260 shopper actions per second, where unfinished work began accumulating substantially during testing.
 
-Keep the promotion budget steady rather than increasing spending across every category. Investigate the Appliances and Phones and Accessories opportunities, and examine Fashion's lower live purchase activity before repeating its offers. Use corrected sales figures when reviewing historical performance.
+For the next Fashion promotion, watch cart additions alongside purchases. If additions rise while purchases stall, use the scoreboard receipt to check the figures before changing the offer. Ask Marketing to investigate pricing, stock availability and the checkout experience.
 
 ## What I could not stand behind
 
-I cannot confirm that promotions caused all the additional purchases or that recorded sales represent profit or cash retained by the business.
+I cannot confirm exact agreement with Finance for the live trial without an independent daily total covering the same purchases. Two purchase amounts also require clarification.
 
-Five Finance correction instructions remain unmatched. The corrected historical sales figures therefore still have outstanding Finance queries.
+The historical results do not establish that discounts caused the additional sales or that every promotion was profitable.
 
-The live sample does not establish long-term customer behaviour or customer-level conversion. I also cannot confirm exact agreement between live purchase events and Finance's daily order and payment totals without a matching independent Finance reconciliation.
-
-The current capacity results are short-duration tests, not proof of unlimited sustained throughput.
-
-My recommendation is to retain the existing operating arrangement, rely on the tested duplicate protections, and use the live figures alongside corrected historical results when making promotion decisions.
+The short demand trials also cannot guarantee performance throughout an extended period of unusually heavy traffic.

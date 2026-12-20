@@ -1,148 +1,99 @@
-# Kloud Kart Streaming Pipeline Runbook
+# Kloud Kart streaming operations runbook
 
 ## 1. Purpose
 
-This runbook explains how to start, stop, monitor and recover the Kloud Kart
-live shopper pipeline.
+This runbook explains how to start, monitor, stop and recover Kloud Kart's live shopper activity pipeline.
 
-The pipeline must:
+The service must make incoming shopper activity queryable within 30 seconds while preventing repeated deliveries from inflating raw event records or scoreboard counts.
 
-- Make incoming shopper activity queryable within 30 seconds of file arrival.
-- Maintain accurate views, cart additions and purchase counts.
-- Prevent duplicate counting when files are re-uploaded.
-- Recover from interruptions without losing committed data.
-- Handle late and out-of-order events.
-- Notify Operations when reporting becomes stale.
+The on-call data engineer is responsible for restoring processing, reconciling recovered activity and informing Operations when reporting is reliable again.
 
-## 2. Ownership
-
-| Responsibility | Owner |
-|---|---|
-| First response to pipeline incidents | On-call data engineer |
-| Pipeline recovery and reconciliation | Data engineering team |
-| Business impact and escalation | Operations lead |
-| Purchase reconciliation | Finance |
-| Reporting validation | Data analyst |
-
-The on-call data engineer investigates alerts first. Escalate to the
-Operations lead when reporting remains unavailable or the accuracy of
-published figures cannot be established.
-
-## 3. Operating environment
-
-Run all PowerShell commands from the Module 5B project directory.
+## 2. Operating environment
 
 | Component | Configuration |
 |---|---|
-| Processing engine | Spark Structured Streaming 4.1.3 |
+| Streaming engine | Spark 4.1.3 |
 | Analytics database | PostgreSQL 16 |
 | Spark CPU allocation | 2 CPUs |
-| Spark memory allocation | 4 GiB |
-| Spark execution mode | local[2] |
-| Source | CSV files |
+| Spark container memory | 4 GiB |
+| Spark driver memory | 2 GiB |
 | Processing trigger | 3 seconds |
 | Maximum files per trigger | 10 |
-| Late event threshold | 30 minutes |
-| Freshness threshold | 30 seconds |
-| Monitoring interval | 5 seconds |
-| Alert reminder interval | 300 seconds |
-| Alert destination | Mailpit |
+| Freshness target | 30 seconds |
+| Late-event classification | 30 minutes |
 | Reporting timezone | UTC |
+| Monitoring interval | 5 seconds |
+| Reminder interval | 300 seconds |
 
-Database credentials are supplied through the environment configuration.
-Never print, hardcode or commit passwords.
+Run PowerShell commands from the project root.
 
-## 4. Data protection rules
+Use the local `.env` file for connection settings. Never place passwords in commands, reports or committed configuration.
 
-Before performing any recovery:
+### Responsibilities
 
-- Preserve the existing landing files.
-- Preserve the existing checkpoint.
-- Preserve committed database records.
-- Do not truncate reporting tables.
-- Do not manually change processed batch records.
-- Do not start competing streaming writers against the same checkpoint.
-- Do not re-upload files as the first recovery action.
-- Do not delete Docker volumes.
-- Do not disable database constraints to force processing.
-- Do not expose database credentials in diagnostic output.
+| Role | Responsibility |
+|---|---|
+| Database administrator | Installation, permissions and database recovery |
+| Streaming writer | Apply validated batches and update operational reporting |
+| Analyst | Read approved reporting views and investigate scoreboard figures |
+| On-call data engineer | Monitor processing, investigate incidents and reconcile recovery |
 
-The Module 5A historical Iceberg warehouse is separate from the live
-streaming environment.
+## 3. Data protection rules
 
-Do not modify, rebuild or delete its nine curated tables during a
-streaming incident.
+- Preserve incoming files, database contents and checkpoints during recovery.
+- Confirm the intended database and container before executing incident commands.
+- Run only one ingestion writer against the operational processing generation.
+- Never edit Spark checkpoint files manually.
+- Never truncate operational tables to resolve a failed batch.
+- Do not remove database volumes during ordinary recovery.
+- Keep the original reporting generation available until the replacement reconciles.
+- Use separate databases and directories for incident rehearsals.
+- Leave the Module 5A historical Iceberg tables unchanged.
 
-Historical data from Module 5A must not be inserted into the current
-live scoreboard as part of incident recovery.
+The operational database is `kloudkart`. Isolated rehearsal databases use the naming convention `kk5b_load_<run_id>`.
 
-## 5. Start the environment
+## 4. Start the environment
 
-### 5.1 Inspect the services
-
-```powershell
-docker compose ps -a
-```
-
-Confirm the PostgreSQL and Spark services are available.
-
-### 5.2 Start the required services
-
-If the services are stopped:
+Validate the configuration.
 
 ```powershell
-docker compose up -d
+docker compose config --quiet
 ```
 
-Start the alert service:
+Start the required services.
+
+```powershell
+docker compose up -d --wait db spark
+docker compose ps
+```
+
+Start the notification service.
 
 ```powershell
 docker compose --profile alerts up -d --no-deps mailpit
 ```
 
-Inspect service status again:
+Confirm that the streaming service uses the restricted database writer.
 
 ```powershell
-docker compose ps
+docker compose exec -T spark python3 -c "import psycopg; c=psycopg.connect(connect_timeout=5); print(c.execute('SELECT current_user, current_database()').fetchone()); c.close()"
 ```
 
-Do not recreate running containers unnecessarily.
+The expected operational connection is `kk5b_writer` on `kloudkart`.
 
-### 5.3 Check database availability
+If authentication fails, inspect the configured environment and assigned database login. Do not substitute the administrator account to bypass a writer authentication failure.
+
+## 5. Start continuous ingestion
+
+Check whether the application is already running.
 
 ```powershell
-docker compose exec -T db pg_isready
+docker compose top spark
 ```
 
-PostgreSQL must report that it is accepting connections.
+If Job 04 is already running, investigate its progress before starting another instance.
 
-Database availability alone does not establish that the streaming writer
-has the required permissions.
-
-### 5.4 Inspect existing processing progress
-
-```powershell
-docker compose exec -T spark python3 `
-    /opt/kloudkart/common/file_completion.py
-```
-
-Record:
-
-- Query identifier.
-- Latest Spark commit.
-- Latest database batch.
-- Committed database batches.
-- Committed source occurrences.
-- Physical landing files.
-- Completed files.
-- Outstanding files.
-
-Investigate unexpected differences before starting another writer.
-
-### 5.5 Start the streaming application
-
-Confirm that another instance of the streaming application is not
-already running.
+Start the streaming application.
 
 ```powershell
 docker compose exec spark spark-submit `
@@ -153,16 +104,15 @@ docker compose exec spark spark-submit `
     --late-minutes 30
 ```
 
-Confirm that the writer permission check passes.
+Confirm that the writer validation succeeds and the application reports `STREAM_STARTED`.
 
-For an existing deployment, the application must resume using its
-existing checkpoint and query identifier.
+Record the query identifier when investigating an incident.
 
-Do not create a new checkpoint during an ordinary restart.
+An ordinary restart using the same checkpoint should preserve the query identifier. The individual run identifier can change.
 
 ## 6. Start freshness monitoring
 
-Open a separate PowerShell terminal in the Module 5B project directory.
+Start the independent monitor in a separate terminal after committed streaming progress has been established.
 
 ```powershell
 docker compose exec spark python3 -u `
@@ -177,38 +127,26 @@ docker compose exec spark python3 -u `
     --state-file /tmp/kk5b_freshness_incident.json
 ```
 
-Open the Mailpit interface:
+Open the operations inbox at `http://localhost:8025` when using the default published port.
 
-http://localhost:8025
+The monitor checks outstanding files independently of the ingestion application.
 
-The monitor runs independently of the streaming application so that
-stopping ingestion does not also stop freshness detection.
+It sends an initial alert when a delivery exceeds 30 seconds, maintains the incident while overdue files remain and sends a recovery notification when the overdue population clears.
 
-The incident state file survives a monitoring process restart while
-the container remains available. It is not guaranteed to survive
-container recreation.
+An unresolved incident is configured to generate a reminder every five minutes.
 
-Do not start multiple monitoring processes using the same incident
-state file.
+The temporary state file can preserve incident information across monitor process restarts within the same container. Recreating the container can remove that state.
 
 ## 7. Check pipeline health
 
-### 7.1 File completion
+Inspect delivery completion.
 
 ```powershell
 docker compose exec -T spark python3 `
     /opt/kloudkart/common/file_completion.py
 ```
 
-Expected indicators after processing catches up:
-
-```text
-FILE_RECONCILIATION=PASS
-BATCH_ALIGNMENT=PASS
-DELIVERY_STATE=CURRENT
-```
-
-### 7.2 Freshness
+Inspect freshness.
 
 ```powershell
 docker compose exec -T spark python3 `
@@ -216,411 +154,560 @@ docker compose exec -T spark python3 `
     --threshold 30 `
     --check-only
 ```
-
-Expected indicator:
-
-```text
-FRESHNESS_CHECK=PASS
-```
-
-### 7.3 Interpret the results
 
 | Observation | Interpretation | Action |
 |---|---|---|
-| No outstanding files | All currently discovered files are accounted for | Continue monitoring |
-| Outstanding files younger than 30 seconds | Processing is within the freshness target | Observe progress |
-| Outstanding files older than 30 seconds | Freshness target breached | Investigate immediately |
-| Spark and database batches align | Committed processing progress agrees | Continue monitoring |
-| Database commit temporarily ahead of Spark | Database transaction may have completed before checkpoint commit | Inspect the active batch and retry state |
-| Spark commit ahead of database | Possible missing database commit or inconsistent recovery state | Stop processing and investigate |
-| No new files and no processing errors | Feed may be idle | Check expected feed activity |
-| New files arriving without processing progress | Pipeline may be stuck | Investigate application and database |
-| Database unavailable | Processing cannot be confirmed | Restore database availability |
-| Reconciliation failure | Published figures cannot be trusted | Investigate before declaring recovery |
+| All files complete and committed progress aligned | Processing is current | Continue monitoring |
+| No incoming files and no outstanding deliveries | Feed is idle | No recovery required |
+| Outstanding files within 30 seconds | Processing is underway | Observe the next inspection |
+| Outstanding file older than 30 seconds | Freshness breach | Begin incident response |
+| Outstanding files increase across checks | Processing may be falling behind | Inspect application and database progress |
+| Database progress ahead of Spark completion | A previous database commit may be awaiting checkpoint completion | Inspect the corresponding batch |
+| Spark progress ahead of database progress | Possible inconsistent recovery state | Stop and investigate |
+| Database or checkpoint inspection fails | Processing health cannot be established | Investigate the inspection failure |
 
-A running container does not prove that the streaming application is
-healthy.
+A quiet feed can legitimately have no recent database commits.
 
-A successful freshness inspection does not independently prove that
-the business figures are correct.
+## 8. Planned shutdown
 
-Temporary batch differences must be distinguished from persistent
-inconsistencies. Perform final alignment checks after in-flight
-processing has completed.
+1. Stop the source generator.
+2. Allow outstanding files to complete.
+3. Confirm that Spark and PostgreSQL progress agree.
+4. Stop the streaming application using `Ctrl+C` once.
+5. Allow the application time to terminate.
+6. Stop the monitoring process in its own terminal.
 
-## 8. Stop the streaming application
+Confirm that the ingestion process has stopped.
 
-For a planned shutdown:
+```powershell
+docker compose top spark
+```
 
-1. Coordinate with the feed owner if the feed must be paused.
-2. Allow outstanding files to finish processing where possible.
-3. Inspect file completion and batch alignment.
-4. Stop the application using Ctrl+C in its running terminal.
-5. Confirm that the streaming application has stopped.
-6. Inspect the committed processing state again.
-7. Preserve the checkpoint and database records.
+If an interruption produces a Py4J communication error, inspect the committed database and checkpoint state before restarting. Do not assume that an error during shutdown means that the last database transaction failed.
 
-Do not stop PostgreSQL while the application is writing unless the
-interruption is part of an authorised incident drill.
+Stop the services while preserving their data.
 
-The freshness monitor should remain running when ingestion is stopped
-but incoming files are still expected.
+```powershell
+docker compose --profile alerts stop
+```
+
+Resume using the original startup commands and checkpoint.
 
 ## 9. Respond to a freshness alert
 
-### 9.1 Detection
+The first responder is the on-call data engineer.
 
-The monitor checks outstanding files every five seconds.
+1. Record the incident identifier, detection timestamp, oldest outstanding file and number of overdue files.
+2. Confirm whether Job 04 is running.
+3. Inspect recent processing errors and database availability.
+4. Check the latest committed database batch and Spark checkpoint.
+5. Preserve the existing source files and checkpoint.
+6. Restore ingestion if the application has stopped.
+7. Observe whether the backlog decreases.
+8. Reconcile accepted events and scoreboard totals.
+9. Confirm receipt of the recovery notification.
+10. Inform Operations which reporting period was affected.
 
-An incident begins when an outstanding file exceeds the 30-second
-freshness threshold.
+If the backlog continues increasing, investigate processing capacity, transaction failures and competing writers.
 
-The monitor sends an initial alert, maintains the existing incident
-while overdue files remain, and sends a reminder after 300 seconds
-if the incident continues.
+Do not reset the checkpoint or re-upload files as an initial response.
 
-A recovery notification is sent when no overdue files remain.
+## 10. Incident Drill 1: Application interruption
 
-### 9.2 First response
+### 10.1 Capture the incident
 
-The on-call data engineer must:
+Record the following information before restarting where possible.
 
-1. Record the incident identifier and detection time.
-2. Inspect whether the streaming application is running.
-3. Inspect outstanding files.
-4. Check database availability.
-5. Inspect recent application errors.
-6. Check Spark and database batch alignment.
-7. Identify whether processing has stopped, slowed or failed.
+- UTC interruption and detection timestamps.
+- Streaming query identifier and current run identifier.
+- Latest Spark offset and completion record.
+- Latest committed database batch.
+- Delivered and outstanding source files.
+- Application error messages.
+- Active database operation and transaction state.
+- Relevant container termination information.
 
-Run:
-
-```powershell
-docker compose ps
-```
-
-```powershell
-docker compose exec -T spark python3 `
-    /opt/kloudkart/common/file_completion.py
-```
+Inspect the application and database logs.
 
 ```powershell
-docker compose exec -T spark python3 `
-    /opt/kloudkart/jobs/05_monitor_freshness.py `
-    --threshold 30 `
-    --check-only
+docker compose top spark
+
+docker compose logs `
+    --timestamps `
+    --tail 100 `
+    db
 ```
 
-### 9.3 Restore processing
+Retain the terminal output from the streaming application. Commands launched through a separate container execution process may not appear in the main container logs.
 
-If the application has stopped and the checkpoint remains compatible,
-restart it using the command in Section 5.5.
+Where administrative access is available, inspect database activity.
 
-Do not delete the checkpoint.
+```powershell
+@'
+BEGIN TRANSACTION READ ONLY;
 
-If the application is running but making no progress, investigate
-database connectivity, resource pressure, blocked transactions and
-processing errors before restarting it.
+SELECT
+    datname,
+    application_name,
+    state,
+    xact_start,
+    query_start,
+    wait_event_type,
+    wait_event
+FROM pg_stat_activity
+WHERE datname = current_database()
+  AND pid <> pg_backend_pid()
+ORDER BY query_start;
 
-### 9.4 Confirm recovery
+COMMIT;
+'@ | docker compose exec -T db sh -c `
+    'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
 
-Recovery requires:
+### 10.2 Determine what was in flight
 
-- No overdue files.
-- No unexpected outstanding files after catch-up.
-- Spark and database batch alignment.
-- Successful source reconciliation.
-- No duplicate valid event identifiers.
-- Accurate scoreboard counts.
-- Recovery notification associated with the original incident.
+Compare the latest recorded offset, Spark completion and database batch for the same streaming query.
 
-An alert clearing is not sufficient evidence that the data is correct.
-
-## 10. Incident Drill 1: Streaming job dies mid-batch
-
-### 10.1 Scenario
-
-The streaming application is interrupted while writing a micro-batch
-to PostgreSQL.
-
-The instructor determines the interruption point.
-
-The recovery objective is to resume processing without losing source
-records or counting valid events more than once.
-
-### 10.2 What can happen during the interruption
-
-| Interruption point | Expected recovery behaviour |
+| State | Interpretation |
 |---|---|
-| Before the database transaction commits | Uncommitted changes are rolled back |
-| During the database transaction | PostgreSQL rolls back the incomplete transaction when the connection terminates |
-| After database commit but before Spark checkpoint commit | Spark may retry the batch; the committed batch record prevents repeated application |
-| After database and checkpoint commits | Processing resumes from the next uncommitted batch |
+| Offset recorded without database commit or Spark completion | The planned batch requires processing or retry |
+| Database commit exists without Spark completion | The batch may be retried after a successful database commit |
+| Database commit and Spark completion both exist | The batch completed |
+| Spark completion exists without a corresponding database commit | Investigate inconsistent recovery state before proceeding |
 
-The database transaction protects raw event changes, quarantine records,
-conflict handling, scoreboard updates and batch reconciliation from
-being partially committed.
+A recorded offset establishes planned progress. Additional evidence is required to identify the exact database statement executing at interruption.
 
-A database commit and a Spark checkpoint commit are separate operations.
-The retry safeguards must handle the gap between them.
+### 10.3 Restore processing
 
-### 10.3 Recovery procedure
+1. Confirm that the previous writer has stopped.
+2. Preserve the existing database, landing files and checkpoint.
+3. Confirm database availability.
+4. Restart Job 04 using the command in Section 5.
+5. Verify that the original query identity is retained.
+6. Allow outstanding files to complete.
+7. Run the reconciliation checks in Section 12.
 
-1. Record the interruption time.
-2. Identify the interrupted application.
-3. Confirm that the failed application is no longer writing.
-4. Preserve the landing files and checkpoint.
-5. Record the latest Spark commit.
-6. Record the latest committed database batch.
-7. Inspect the database for incomplete or blocked transactions.
-8. Identify the batch that may have been in flight.
-9. Restore database availability if required.
-10. Restart the application using its existing checkpoint.
-11. Allow processing to catch up.
-12. Reconcile the source, raw events and scoreboard independently.
-13. Confirm that freshness has recovered.
+An incomplete database transaction is rolled back when its connection terminates.
 
-Use the file completion inspection before and after restarting:
+Where the database committed before Spark recorded completion, the existing batch identity and fingerprint checks prevent the same committed batch from being applied twice.
 
-```powershell
-docker compose exec -T spark python3 `
-    /opt/kloudkart/common/file_completion.py
-```
+### 10.4 Recovery acceptance criteria
 
-Restart using Section 5.5.
+- Every delivered occurrence is accounted for.
+- Previously committed activity remains available.
+- Accepted event identifiers are unique.
+- Repeated delivery does not inflate activity.
+- Rejected records remain traceable.
+- The scoreboard matches accepted events by category and minute.
+- Committed Spark and database progress agree.
+- No overdue files remain.
 
-### 10.4 Determine what was in flight
+### 10.5 Verified recovery rehearsal
 
-Compare the checkpoint progress, application output and committed
-database batch records.
+The isolated rehearsal contained seven files and 554 source occurrences.
 
-Establish whether:
+| Measurement | Result |
+|---|---:|
+| First committed batch | 106 |
+| Remaining source occurrences | 448 |
+| Duplicate occurrences | 2 |
+| Accepted unique events | 552 |
+| Views | 472 |
+| Cart additions | 66 |
+| Purchases | 14 |
+| Scoreboard differences | 0 |
+| Unaccounted occurrences | 0 |
 
-- The interrupted batch had started.
-- The database transaction committed.
-- Spark recorded the batch as committed.
-- The batch was retried after restart.
-- The retry inserted new records or recognised an existing commit.
-
-Do not infer the interruption point solely from the final row counts.
-
-### 10.5 Acceptance criteria
-
-| Check | Required result |
-|---|---|
-| Source occurrences accounted for | All |
-| Missing expected raw event versions | 0 |
-| Unexpected raw event versions | 0 |
-| Duplicate valid event identifiers | 0 |
-| Missing scoreboard groups | 0 |
-| Additional scoreboard groups | 0 |
-| Incorrect scoreboard counts | 0 |
-| Outstanding files after catch-up | 0 |
-| Spark and database batch alignment | Pass |
-| Original checkpoint preserved | Yes |
-| Original query generation preserved | Yes |
-
-The independent comparison must use the actual feed and the established
-event eligibility rules.
-
-Matching overall totals alone is insufficient because missing records
-and duplicate records could cancel each other out.
+The original query identity was preserved. Both committed batches appeared in the database and the Spark checkpoint.
 
 ## 11. Incident Drill 2: Checkpoint-breaking aggregation change
 
-### 11.1 Scenario
+### 11.1 Establish the change
 
-Operations requests a change to the scoreboard aggregation that makes
-the existing streaming query state incompatible with the current
-checkpoint.
+Confirm the requested grouping keys, activity measures, business-day definition and acceptance criteria.
 
-The instructor supplies the exact aggregation change.
+The completed rehearsal changed the aggregation from minute and category to minute, category and device.
 
-The recovery objective is to publish the revised scoreboard with
-correct activity for the current business day and continue processing
-incoming events without omissions or double-counting.
+Job 04 maintains the operational scoreboard through PostgreSQL. The migration rehearsal uses separate stateful Spark aggregations to demonstrate the checkpoint implications of changing grouping keys.
 
-### 11.2 Establish the change
+The instructor's specified aggregation change takes precedence during an assessed incident.
 
-Before modifying the application, establish:
+### 11.2 Preserve the original deployment
 
-- The existing aggregation definition.
-- The requested aggregation definition.
-- The new grouping dimensions.
-- The counting unit.
-- The business-day boundary.
-- The effect on late events.
-- The effect on duplicate and conflicting events.
-- Whether the change genuinely affects Spark checkpoint compatibility.
+Record the original reporting version, query identity, checkpoint location and accepted-event counts.
 
-A change to a PostgreSQL reporting query does not automatically make
-a Spark checkpoint incompatible.
+Keep the original application, checkpoint and reporting version available until the replacement has been reconciled.
 
-Do not manufacture a checkpoint failure by deleting a working checkpoint.
+Do not start an incompatible stateful aggregation against the existing checkpoint.
 
-### 11.3 Preserve the original deployment
+### 11.3 Prepare an isolated environment
 
-Preserve:
+Stop normal ingestion before preparing an isolated rehearsal so that the protected database and filesystem baselines remain stable.
 
-- Existing application code.
-- Existing checkpoint.
-- Existing query identifier.
-- Existing reporting tables.
-- Existing raw event history.
-- Existing committed batch records.
-- Existing landing files.
+Run the preparation utility once for a new rehearsal.
 
-Record the current reporting and processing state before migration.
+```powershell
+python .\tests\run_incident_drill.py --prepare
+```
 
-### 11.4 Establish a separate processing generation
+Record the generated manifest location.
 
-Prepare the revised application using:
+The preparation utility creates a separate database, container, landing directory, staging directory and checkpoint directory.
 
-- A separate checkpoint location.
-- A separate query generation.
-- Separate revised reporting storage.
-- The same established event validation rules.
-- The same duplicate and conflict handling guarantees.
+For an existing rehearsal, restore the saved resource identities.
 
-Do not allow the revised and original applications to compete for
-the same checkpoint or overwrite each other's reporting state.
+```powershell
+$manifestPath = Read-Host 'Incident manifest path'
 
-The exact deployment commands depend on the instructor's requested
-aggregation and must be established before executing the migration.
+$drill = Get-Content `
+    -LiteralPath $manifestPath `
+    -Raw -ErrorAction Stop |
+    ConvertFrom-Json
 
-### 11.5 Establish the rebuild boundary
+$container = $drill.container
+$database = $drill.database
 
-Record a consistent boundary between the retained event history
-and incoming activity.
+if (
+    $drill.status -ne 'READY' -or
+    $drill.run_id -notmatch '^[0-9a-f]{32}$' -or
+    $database -ne "kk5b_load_$($drill.run_id)" -or
+    $container -ne "kk5b-drill-$($drill.run_id)"
+) {
+    throw 'Invalid rehearsal identity'
+}
 
-The boundary must identify which source occurrences and committed
-events are already included in the rebuild.
+$actualDatabase = docker exec `
+    "$container" printenv PGDATABASE
 
-Do not rely on event timestamps alone because late and out-of-order
-events can arrive after the boundary is established.
+if (
+    $LASTEXITCODE -ne 0 -or
+    $actualDatabase -ne $database
+) {
+    throw 'Unexpected container database'
+}
+```
 
-### 11.6 Rebuild the current business day
+Repeat the identity restoration in each new PowerShell terminal.
 
-Use the retained eligible live events to calculate the revised
-scoreboard for the current business day.
+Confirm that the mounted landing and checkpoint directories belong to the isolated environment.
 
-The retained raw event history provides the underlying records
-needed to reconstruct event eligibility and revised groupings.
+```powershell
+$details = docker inspect "$container" |
+    ConvertFrom-Json |
+    Select-Object -First 1
 
-Do not rebuild from the old aggregated scoreboard if it does not
-contain the dimensions required by the new aggregation.
+$details.Mounts |
+    Where-Object {
+        $_.Destination -in @(
+            '/opt/kloudkart/landing',
+            '/opt/kloudkart/checkpoints'
+        )
+    } |
+    Select-Object Source, Destination, RW
+```
 
-Do not import the two-year Module 5A history into the current day's
-live scoreboard.
+Do not proceed if either mount points to the operational directories.
 
-### 11.7 Catch up with incoming activity
+### 11.4 Establish the historical baseline
 
-Process activity arriving during the rebuild.
+Copy the intended source files into the isolated landing directory and verify their contents against the intended source population.
+
+Do not copy the original ingestion checkpoint.
+
+Start the isolated ingestion application.
+
+```powershell
+docker exec -it "$container" `
+    spark-submit `
+    --master "local[2]" `
+    /opt/kloudkart/jobs/04_stream_shopper_events.py `
+    --max-files 10 `
+    --trigger-seconds 3 `
+    --late-minutes 30
+```
+
+Wait until all source files complete.
+
+```powershell
+docker exec "$container" `
+    python3 /opt/kloudkart/common/file_completion.py
+```
+
+Confirm that source occurrences and scoreboard totals reconcile. Stop the isolated ingestion application at the agreed reconstruction boundary.
+
+Determine business dates from accepted event timestamps and preserve delayed activity belonging to previous business days.
+
+### 11.5 Install the migration structures
+
+Install the isolated reporting schema once.
+
+```powershell
+Get-Content `
+    .\sql\05_drill_scoreboard_migration.sql `
+    -Raw |
+    docker compose exec -T db `
+        psql -X `
+        -v ON_ERROR_STOP=1 `
+        -v "expected_database=$database" `
+        -U kloudkart `
+        -d "$database"
+
+if ($LASTEXITCODE -ne 0) {
+    throw 'Migration schema installation failed'
+}
+```
+
+Copy the migration utilities.
+
+```powershell
+docker cp `
+    .\tests\run_scoreboard_migration.py `
+    "${container}:/tmp/run_scoreboard_migration.py"
+
+if ($LASTEXITCODE -ne 0) {
+    throw 'Migration script copy failed'
+}
+
+docker cp `
+    .\tests\catch_up_scoreboard.py `
+    "${container}:/tmp/catch_up_scoreboard.py"
+
+if ($LASTEXITCODE -ne 0) {
+    throw 'Catch-up script copy failed'
+}
+```
+
+The migration schema contains separate original and revised scoreboard tables. A reporting view exposes the selected version.
+
+### 11.6 Reconstruct the historical activity
+
+Create the original aggregation and preserve its checkpoint.
+
+```powershell
+docker exec "$container" `
+    spark-submit `
+    --master "local[2]" `
+    --conf "spark.sql.shuffle.partitions=4" `
+    /tmp/run_scoreboard_migration.py `
+    --database "$database" `
+    --mode baseline
+```
+
+The baseline exports a consistent snapshot of accepted activity.
+
+Create the revised aggregation using a separate checkpoint.
+
+```powershell
+docker exec "$container" `
+    spark-submit `
+    --master "local[2]" `
+    --conf "spark.sql.shuffle.partitions=4" `
+    /tmp/run_scoreboard_migration.py `
+    --database "$database" `
+    --mode rebuild
+```
+
+The replacement rebuilds historical activity using the revised grouping keys.
+
+Do not repeat the baseline or rebuild modes over existing aggregation checkpoints.
+
+### 11.7 Validate both reporting versions
+
+```powershell
+docker exec "$container" `
+    spark-submit `
+    --master "local[2]" `
+    /tmp/run_scoreboard_migration.py `
+    --database "$database" `
+    --mode validate
+```
 
 Confirm that:
 
-- Events already included in the rebuild are not counted again.
-- Newly arriving events are included.
-- Late events update the correct reporting period.
-- Conflicting events remain subject to the established eligibility rules.
-- No source occurrences fall between the rebuild and live processing.
+- The two aggregation checkpoints have different query identities.
+- Each reporting version matches independently calculated accepted activity.
+- Combining the revised device groups reproduces the original category-minute totals.
+- Current-day history is complete.
+- Earlier business-day activity remains available.
+- No previously accepted activity has disappeared or been counted twice.
 
-### 11.8 Validate the revised scoreboard
+### 11.8 Catch up subsequent arrivals
 
-Independently calculate the expected scoreboard from eligible live
-events using the revised business definition.
+Keep the original reporting version available while preparing the replacement.
 
-Compare expected and actual results in both directions.
+Resume isolated ingestion using the original ingestion checkpoint. Allow subsequent files to arrive and confirm that each committed batch reconciles.
 
-| Check | Required result |
-|---|---|
-| Missing expected groups | 0 |
-| Additional unexpected groups | 0 |
-| Duplicate groups | 0 |
-| Incorrect group counts | 0 |
-| Unaccounted eligible events | 0 |
-| Unprocessed source files after catch-up | 0 |
+Pause the source producer and allow outstanding deliveries to complete before establishing the final reporting boundary.
 
-If the revised aggregation changes the counting unit, reconcile
-against the new business definition rather than requiring the old
-and new totals to match automatically.
+Stop the isolated ingestion application and confirm that no outstanding files remain.
+
+Run the catch-up utility.
+
+```powershell
+docker exec "$container" `
+    spark-submit `
+    --master "local[2]" `
+    --conf "spark.sql.shuffle.partitions=4" `
+    /tmp/catch_up_scoreboard.py `
+    --database "$database"
+
+if ($LASTEXITCODE -ne 0) {
+    throw 'Scoreboard catch-up failed'
+}
+```
+
+The helper compares the original accepted history with the current accepted population and exports additional accepted events.
+
+Both aggregation versions resume using their existing checkpoints.
+
+If an earlier accepted event has been withdrawn or changed in a way that affects the aggregation, stop the migration and construct a new reporting generation from the corrected population.
+
+The helper supports one controlled append-only catch-up delivery. Do not remove an existing additional snapshot to force another execution.
 
 ### 11.9 Switch reporting
 
-Once validation passes:
+Confirm that both reporting versions reconcile at the agreed migration boundary.
 
-1. Confirm the revised reporting state is complete.
-2. Establish a final consistent processing boundary.
-3. Confirm all required activity is included through that boundary.
-4. Switch the analyst's reporting interface in a controlled transaction
-   where the revised schema permits it.
-5. Confirm that reporting queries return the revised results.
-6. Confirm that subsequent incoming events update the revised scoreboard.
-7. Repeat the independent reconciliation.
+```powershell
+docker exec "$container" `
+    spark-submit `
+    --master "local[2]" `
+    /tmp/run_scoreboard_migration.py `
+    --database "$database" `
+    --mode switch
 
-Do not expose a partially rebuilt scoreboard.
+if ($LASTEXITCODE -ne 0) {
+    throw 'Reporting switch-over failed'
+}
+```
 
-### 11.10 Rollback
+The reporting version selection changes within a database transaction.
 
-If validation or switch-over fails:
+Inspect the published interface.
 
-1. Stop publishing the revised reporting version.
-2. Preserve the revised checkpoint and diagnostic information.
-3. Restore the original reporting interface if it was changed.
-4. Restore the original application where necessary.
-5. Reconcile activity arriving during the attempted migration.
-6. Confirm that the original reporting version is current and accurate.
-7. Investigate the failure before attempting another migration.
+```powershell
+@'
+BEGIN TRANSACTION READ ONLY;
 
-Restoring an old reporting interface without reconciling intervening
-activity is not a complete rollback.
+SELECT
+    version_number,
+    switched_at
+FROM migration_drill.reporting_version;
 
-## 12. Checkpoint management
+SELECT
+    count(*) AS reporting_groups,
+    count(DISTINCT device) AS device_groups,
+    sum(views) AS views,
+    sum(cart_adds) AS cart_additions,
+    sum(purchases) AS purchases,
+    sum(views + cart_adds + purchases) AS activity
+FROM migration_drill.published_scoreboard;
 
-| Situation | Delete checkpoint? | Reason |
-|---|---|---|
-| Ordinary application restart | No | Required to resume processing |
-| Mid-batch interruption | No | Required to recover uncommitted processing |
-| Temporary database failure | No | Existing source progress remains valuable |
-| Freshness breach | No | Deletion does not resolve the underlying cause |
-| Duplicate file re-upload | No | Existing progress and duplicate safeguards must remain intact |
-| Compatible application change | No | Existing state can be reused |
-| Incompatible aggregation change | No | Preserve the original and create a separate checkpoint |
-| Failed migration | No | Preserve recovery and investigation options |
-| Retired processing generation | Conditional | Only after validation, retention and rollback requirements are satisfied |
-| Disposable isolated test | Conditional | Only when the checkpoint is confirmed to belong exclusively to the test |
+COMMIT;
+'@ | docker compose exec -T db `
+    psql -X -v ON_ERROR_STOP=1 `
+    -U kloudkart `
+    -d "$database"
+```
 
-Checkpoint deletion is not a normal recovery procedure.
+Confirm that the intended reporting version is available and that the published counts agree with the accepted population.
 
-Before deleting a retired checkpoint, confirm that:
+### 11.10 Rollback procedure
 
-- No application is using it.
-- Its processing generation has been formally retired.
-- The replacement deployment has been validated.
-- Required source data remains available.
-- Rollback is no longer required.
-- The retention decision has been authorised.
+If the revised reporting version is unsuitable:
 
-## 13. Database reconciliation
+1. Pause further publishing changes.
+2. Preserve both aggregation checkpoints.
+3. Confirm the original version includes all accepted activity through the migration boundary.
+4. Restore the original reporting version.
 
-Run the following read-only inspection from the Module 5B project
-directory.
+```powershell
+docker exec "$container" `
+    spark-submit `
+    --master "local[2]" `
+    /tmp/run_scoreboard_migration.py `
+    --database "$database" `
+    --mode rollback
+
+if ($LASTEXITCODE -ne 0) {
+    throw 'Reporting rollback failed'
+}
+```
+
+5. Inspect the published reporting version.
+6. Reconcile its activity against accepted events.
+7. Investigate the replacement in isolation before attempting another switch.
+
+The rollback command validates both versions. If validation prevents rollback, preserve the current reporting state and escalate for controlled repair.
+
+### 11.11 Verified migration rehearsal
+
+The original historical reconstruction contained 552 distinct accepted events across two business days.
+
+The original aggregation produced 28 category-minute groups. The revised aggregation produced 51 category-minute-device groups.
+
+| Activity | Original V1 | Revised V2 |
+|---|---:|---:|
+| Views | 472 | 472 |
+| Cart additions | 66 | 66 |
+| Purchases | 14 | 14 |
+| Total | 552 | 552 |
+| Reconciliation differences | 0 | 0 |
+
+The revised reporting version was published, rolled back to the original version and published again without changing the historical activity totals.
+
+A further controlled delivery contained one new Appliances purchase and an identical repeated occurrence.
+
+The ingestion application accepted the purchase once and classified the additional copy as a duplicate.
+
+| Measurement | Before catch-up | After catch-up |
+|---|---:|---:|
+| Source files | 7 | 8 |
+| Source occurrences | 554 | 556 |
+| Accepted events | 552 | 553 |
+| Duplicate occurrences | 2 | 3 |
+| Views | 472 | 472 |
+| Cart additions | 66 | 66 |
+| Purchases | 14 | 15 |
+| Historical events changed | 0 | 0 |
+| Outstanding files | 0 | 0 |
+
+Both aggregation generations resumed from their existing checkpoints and committed the additional accepted event.
+
+The original reporting version retained 28 groups. The revised version retained 51 groups. Both contained 553 activities and returned zero independent reconciliation differences.
+
+The revised version was published successfully after catch-up.
+
+The rehearsal preserved one accepted event belonging to 19 December 2026 and increased the accepted activity for 20 December 2026 from 551 to 552 events.
+
+The exercise demonstrated historical reconstruction, controlled catch-up, duplicate protection, switch-over and rollback. Its reporting structures remain separate from the operational scoreboard.
+
+A permanent live deployment of the revised aggregation would require ongoing synchronisation after the migration boundary.
+
+## 12. Database reconciliation
+
+Run the following inspection using the operational writer connection.
 
 ```powershell
 @'
 import psycopg
 
-with psycopg.connect(connect_timeout=5) as conn:
-    with conn.cursor() as cur:
+with psycopg.connect(connect_timeout=5) as connection:
+    with connection.cursor() as cursor:
 
-        cur.execute(
-            "SET TRANSACTION ISOLATION LEVEL "
-            "REPEATABLE READ READ ONLY"
-        )
+        cursor.execute("""
+            SET TRANSACTION ISOLATION LEVEL
+            REPEATABLE READ READ ONLY
+        """)
 
-        cur.execute("""
+        cursor.execute("""
+            SELECT current_database(), current_user
+        """)
+
+        print("Database and user:", cursor.fetchone())
+
+        cursor.execute("""
             SELECT
-                query_id,
                 count(*),
                 coalesce(sum(source_rows), 0),
                 coalesce(sum(
@@ -628,257 +715,163 @@ with psycopg.connect(connect_timeout=5) as conn:
                     + duplicate_rows
                     + conflicting_rows
                     + quarantined_rows
-                ), 0)
+                ), 0),
+                count(*) FILTER (
+                    WHERE source_rows <>
+                        new_events
+                        + duplicate_rows
+                        + conflicting_rows
+                        + quarantined_rows
+                )
             FROM streaming.processed_batches
-            GROUP BY query_id
-            ORDER BY query_id
         """)
 
-        batches = cur.fetchall()
-        source_ok = True
+        batches, source, accounted, failed = (
+            cursor.fetchone()
+        )
 
-        print("BATCH RECONCILIATION")
+        print("Committed batches:", batches)
+        print("Source occurrences:", source)
+        print("Accounted occurrences:", accounted)
 
-        for query_id, count, source, accounted in batches:
-            print("Query:", query_id)
-            print("Committed batches:", count)
-            print("Source occurrences:", source)
-            print("Accounted occurrences:", accounted)
-            print("Difference:", source - accounted)
+        if batches == 0 or source != accounted or failed:
+            raise RuntimeError(
+                "Batch reconciliation failed"
+            )
 
-            if source != accounted:
-                source_ok = False
-
-        cur.execute("""
+        cursor.execute("""
             SELECT
                 count(*),
                 count(DISTINCT event_id)
             FROM streaming.valid_events
         """)
 
-        valid, unique = cur.fetchone()
+        accepted, unique = cursor.fetchone()
 
-        cur.execute("""
-            SELECT
-                coalesce(sum(views), 0),
-                coalesce(sum(cart_adds), 0),
-                coalesce(sum(purchases), 0)
-            FROM streaming.live_scoreboard
-        """)
-
-        views, carts, purchases = cur.fetchone()
-        activity = views + carts + purchases
-
-        print("\nVALID EVENTS")
-        print("Valid events:", valid)
+        print("Accepted events:", accepted)
         print("Unique identifiers:", unique)
 
-        print("\nSCOREBOARD")
-        print("Views:", views)
-        print("Cart additions:", carts)
-        print("Purchases:", purchases)
-        print("Total activity:", activity)
+        if accepted != unique:
+            raise RuntimeError(
+                "Duplicate accepted identifiers"
+            )
 
-        uniqueness_ok = valid == unique
-        scoreboard_ok = valid == activity
+        cursor.execute("""
+            WITH expected AS (
+                SELECT
+                    minute_start,
+                    category,
+                    count(*) FILTER (
+                        WHERE event_type = 'view'
+                    ) AS views,
+                    count(*) FILTER (
+                        WHERE event_type = 'add_to_cart'
+                    ) AS cart_adds,
+                    count(*) FILTER (
+                        WHERE event_type = 'purchase'
+                    ) AS purchases
+                FROM streaming.valid_events
+                GROUP BY minute_start, category
+            ),
+            actual AS (
+                SELECT
+                    minute_start,
+                    category,
+                    views,
+                    cart_adds,
+                    purchases
+                FROM streaming.live_scoreboard
+            ),
+            differences AS (
+                (
+                    SELECT * FROM expected
+                    EXCEPT ALL
+                    SELECT * FROM actual
+                )
+                UNION ALL
+                (
+                    SELECT * FROM actual
+                    EXCEPT ALL
+                    SELECT * FROM expected
+                )
+            )
+            SELECT count(*) FROM differences
+        """)
 
-        print(
-            "SOURCE_RECONCILIATION:",
-            "PASS" if source_ok else "FAIL"
-        )
+        differences = cursor.fetchone()[0]
 
-        print(
-            "VALID_EVENT_UNIQUENESS:",
-            "PASS" if uniqueness_ok else "FAIL"
-        )
+        print("Scoreboard differences:", differences)
 
-        print(
-            "SCOREBOARD_TOTAL:",
-            "PASS" if scoreboard_ok else "FAIL"
-        )
+        if differences:
+            raise RuntimeError(
+                "Scoreboard reconciliation failed"
+            )
 
-        if not all([
-            source_ok,
-            uniqueness_ok,
-            scoreboard_ok
-        ]):
-            raise SystemExit(1)
+        print("DATABASE_RECONCILIATION=PASS")
 '@ | docker compose exec -T spark python3 -
 ```
 
-This inspection applies to the original scoreboard definition, where
-each eligible event contributes once to one of the three activity
-measures.
+For an isolated incident, replace the final execution command with:
 
-If the aggregation definition changes, revise the scoreboard
-reconciliation accordingly.
+```powershell
+docker exec -i "$container" python3 -
+```
 
-This inspection checks internal consistency. It does not replace
-the independent feed-to-database and group-level comparisons
-required to close either incident drill.
+Compare the database population with the independently established number of delivered source occurrences.
 
-## 14. Protected reference state
+For replay incidents, compare stored raw event contents, quarantine contents, accepted identifiers and scoreboard results before and after delivery.
 
-The following state was established after the Stage 6 freshness
-recovery on 20 December 2026.
+## 13. Checkpoint management
 
-| Metric | Verified value |
-|---|---:|
-| Physical landing files | 108 |
-| Completed files | 108 |
-| Outstanding files | 0 |
-| Committed source occurrences | 8,503 |
-| Accounted source occurrences | 8,503 |
-| Unaccounted source occurrences | 0 |
-| Valid events | 5,908 |
-| Unique valid event identifiers | 5,908 |
-| Views | 4,996 |
-| Cart additions | 746 |
-| Purchases | 166 |
-| Total scoreboard activity | 5,908 |
-| Committed database batches | 24 |
-| Latest Spark commit | 23 |
-| Latest database batch | 23 |
-| Query generations | 1 |
+| Situation | Delete checkpoint? | Required action |
+|---|---|---|
+| Ordinary restart | No | Resume using the existing checkpoint |
+| Interrupted database transaction | No | Restore processing and permit batch retry |
+| Repeated file delivery | No | Allow duplicate protection to classify the delivery |
+| Incompatible aggregation change | No | Establish a separate checkpoint generation |
+| Suspected checkpoint corruption | No | Preserve the original and investigate recovery options |
+| Replacement still within its rollback period | No | Retain both generations |
+| Formally retired rehearsal | Only after approval | Confirm evidence retention and remove only the identified temporary resources |
 
-These figures are a reference point, not permanent operating targets.
+Checkpoint deletion is appropriate only after the processing generation has been retired, rollback is no longer required and the recovery and evidence requirements have been satisfied.
 
-Additional legitimate activity will increase the relevant counts.
+## 14. Competing writers and database deadlocks
 
-Any changes must be explained by newly processed source occurrences
-and the established event eligibility rules.
+The batch application uses a transaction-level advisory lock to prevent competing writers from applying permanent changes simultaneously.
 
-## 15. Isolated incident rehearsals
+If a competing writer is rejected:
 
-Use an isolated environment for rehearsals where the instructor
-permits it.
+1. Identify the active ingestion applications.
+2. Confirm the intended database and query generation.
+3. Stop the unintended writer safely.
+4. Allow the intended application to retry using its original checkpoint.
+5. Reconcile database and checkpoint progress.
 
-The rehearsal must use:
+For a database timeout or deadlock, preserve the error message, investigate competing transactions and confirm rollback before retrying.
 
-- A separate temporary database.
-- A separate landing directory.
-- A separate checkpoint.
-- A separate monitoring state file.
-- Database permissions restricted to the rehearsal environment.
-- The existing Spark image and application implementation.
-- The supplied event generator.
+Do not disable duplicate protection, constraints or transaction safeguards to force processing.
 
-Before starting a rehearsal, verify that its resolved database and
-filesystem locations do not point to the existing live environment.
+## 15. Finance reconciliation
 
-After the rehearsal, confirm that the protected live state and
-Module 5A historical snapshots have not been modified by the rehearsal.
+Compare eligible purchase activity against the scoreboard for the same business day.
 
-The actual instructor-directed drills must follow the environment
-and timing specified by the instructor.
+Investigate purchases with missing financial information separately.
 
-## 16. Finance reconciliation
+Obtain an independent Finance total covering the same period and agreed transaction definitions before declaring financial agreement.
 
-Reconcile eligible purchase events against the scoreboard.
+Internal scoreboard consistency cannot independently establish completed payments or recognised revenue.
 
-For independent Finance reconciliation, establish:
+## 16. Incident closure
 
-- The same business date.
-- The same timezone.
-- The same closing point.
-- The same counting unit.
-- The treatment of cancellations and returns.
-- The treatment of late-arriving activity.
-- A reliable relationship between purchase events and Finance records.
+Close an incident when:
 
-The Module 5A historical order tables must not be treated as
-independent Finance records for unrelated live simulator activity.
+- Incoming activity is processing normally.
+- Delivered and processed source occurrences reconcile.
+- Accepted identifiers remain unique.
+- Scoreboard differences are zero.
+- No overdue files remain.
+- The intended reporting version is available.
+- The incident timeline and response are recorded.
+- Outstanding corrective actions have named owners.
 
-Without a comparable independent Finance total, report daily Finance
-agreement as unverified.
-
-Do not claim that scoreboard reconciliation alone proves agreement
-with Finance.
-
-## 17. Incident closure
-
-An incident may be closed when:
-
-- The application is processing normally.
-- Freshness is within the required threshold.
-- Outstanding files have been processed.
-- Source occurrences reconcile.
-- Raw event versions reconcile against the feed.
-- Duplicate valid identifiers are absent.
-- Scoreboard groups and counts reconcile independently.
-- The reporting interface returns current results.
-- The original incident has received a recovery notification
-  where applicable.
-- Any remaining limitations have been communicated.
-
-Record the incident timeline, business impact, recovery actions
-and follow-up responsibilities.
-
-## 18. Runbook validation status
-
-| Procedure | Status |
-|---|---|
-| Application startup | Demonstrated |
-| Ordinary application restart | Demonstrated |
-| File completion inspection | Demonstrated |
-| Database batch reconciliation | Demonstrated |
-| Valid event uniqueness inspection | Demonstrated |
-| Scoreboard total reconciliation | Demonstrated |
-| Freshness alert firing | Demonstrated |
-| Freshness alert clearing | Demonstrated |
-| Five-minute reminder delivery | Not exercised |
-| Instructor-directed mid-batch interruption | Pending drill |
-| Checkpoint-breaking aggregation migration | Pending instructor change |
-| Revised scoreboard switch-over | Pending drill |
-| Migration rollback | Pending rehearsal |
-| Independent teammate runbook execution | Pending |
-
-The completed procedures provide the foundation for incident recovery.
-
-They do not substitute for executing and reconciling the two
-instructor-directed incident drills.
-
-## Database concurrency and deadlock prevention
-
-The streaming application processes one database batch at a time.
-
-The database uses a transaction-level advisory lock to prevent competing batch writers from entering the permanent-write section simultaneously.
-
-The batch operation also uses a single transaction for event changes, conflict handling, quarantine, batch reconciliation and scoreboard updates.
-
-### Safeguards
-
-| Safeguard | Purpose |
-|---|---|
-| Transaction-level advisory lock | Serialises competing batch writers |
-| Non-blocking lock acquisition in the revised implementation | Rejects a competing writer instead of making it wait indefinitely |
-| Lock timeout | Limits database lock waiting |
-| Statement timeout | Limits prolonged SQL execution |
-| Atomic transaction | Commits all batch changes together or rolls them back |
-| Batch fingerprint | Detects reuse of a batch identifier with different input |
-| Primary-key constraints | Protects event and batch identities |
-| Source-position validation | Prevents duplicate or inconsistent source positions |
-
-### If another writer is active
-
-1. Do not start another streaming application against the same checkpoint.
-2. Check whether the existing application is still processing.
-3. Inspect database activity and recent application errors.
-4. Allow the active transaction to finish where possible.
-5. If the writer is no longer active, establish whether its transaction committed or rolled back.
-6. Restart using the existing checkpoint after confirming the database state.
-
-A competing writer rejected by the advisory lock must not be treated as a successful batch.
-
-### If a lock timeout or deadlock occurs
-
-1. Record the database error and affected batch.
-2. Do not manually mark the batch as committed.
-3. Allow the failed transaction to roll back.
-4. Inspect whether the batch has an existing committed record.
-5. Retry through the normal application path only after confirming the original transaction outcome.
-6. Reconcile source occurrences, valid events and scoreboard totals.
-
-The advisory lock reduces competing-writer deadlock risk. It does not guarantee that every possible database transaction is deadlock-free.
-
-Do not disable the lock, constraints or transaction safeguards to force processing.
+Preserve the required incident evidence without retaining passwords or unnecessary customer information in committed documentation.
