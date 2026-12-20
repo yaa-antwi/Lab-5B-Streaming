@@ -1,42 +1,1414 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SCOREBOARD RECEIPT</title>
-<style>
-:root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#172033;background:#f4f6fa;font-synthesis:none}*{box-sizing:border-box}body{max-width:1280px;margin:32px auto;padding:0 20px}header{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:24px}h1{font-size:27px;margin:0 0 5px}h2{font-size:17px;margin:0 0 15px}.muted{color:#64748b;font-size:13px}.card{background:white;border:1px solid #e2e8f0;border-radius:12px;padding:20px;margin:16px 0}.controls{display:flex;flex-wrap:wrap;gap:12px;align-items:end}.field{display:flex;flex-direction:column;gap:6px;min-width:210px;flex:1}label{font-size:12px;color:#64748b}select,input,button{font:inherit;border:1px solid #cbd5e1;border-radius:7px;padding:10px 12px;background:white;color:#172033}button{cursor:pointer;font-weight:650}button.primary{background:#172033;color:white;border-color:#172033}button:disabled{opacity:.5;cursor:not-allowed}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.metric{border:1px solid #e2e8f0;border-radius:9px;padding:15px;cursor:pointer;background:#fbfcfe}.metric:hover,.metric.active{border-color:#2563eb;background:#eff6ff}.metric strong{display:block;font-size:27px;margin-top:7px}.status{font-weight:800;padding:7px 12px;border-radius:20px;background:#f1f5f9}.pass{color:#15803d}.fail{color:#b91c1c}.table-wrap{overflow:auto;max-height:430px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:10px;border-bottom:1px solid #e8edf3;white-space:nowrap}th{background:#f7f9fc;position:sticky;top:0}tbody tr:hover{background:#f8fbff}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}.tab.active{background:#172033;color:white}.hidden{display:none!important}.error{color:#b91c1c;background:#fef2f2;padding:12px;border-radius:8px}.empty{color:#64748b;padding:20px;text-align:center}.summary{display:flex;gap:18px;flex-wrap:wrap;color:#475569;font-size:13px}details summary{cursor:pointer;font-weight:650;padding:6px 0}@media(max-width:650px){body{margin:18px auto}.metrics{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}.field{min-width:100%}}
-</style>
+    <meta charset="UTF-8">
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1"
+    >
+
+    <title>Scoreboard Receipt</title>
+
+    <style>
+        :root {
+            font-family: Inter, "Segoe UI", Arial, sans-serif;
+            color: #172033;
+            background: #f4f6fa;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            max-width: 1280px;
+            margin: 32px auto;
+            padding: 0 20px;
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        h1 {
+            font-size: 27px;
+            margin: 0 0 6px;
+        }
+
+        h2 {
+            font-size: 18px;
+            margin: 0 0 16px;
+        }
+
+        p {
+            line-height: 1.6;
+        }
+
+        .muted {
+            color: #64748b;
+            font-size: 14px;
+        }
+
+        .card {
+            background: white;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 22px;
+            margin-bottom: 18px;
+        }
+
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: end;
+            gap: 14px;
+        }
+
+        .field {
+            flex: 1;
+            min-width: 190px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 7px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        select,
+        input,
+        button {
+            font: inherit;
+            border-radius: 7px;
+            padding: 11px 14px;
+        }
+
+        select,
+        input {
+            width: 100%;
+            border: 1px solid #cbd5e1;
+            background: white;
+            color: #172033;
+        }
+
+        button {
+            background: #174c96;
+            color: white;
+            border: 1px solid transparent;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        button:hover:not(:disabled) {
+            background: #123c77;
+        }
+
+        button:disabled,
+        select:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        button.secondary {
+            background: #eef2f7;
+            color: #334155;
+        }
+
+        button.secondary:hover:not(:disabled) {
+            background: #dce5ef;
+        }
+
+        button:focus-visible,
+        select:focus-visible,
+        input:focus-visible {
+            outline: 3px solid #93c5fd;
+            outline-offset: 2px;
+        }
+
+        .status {
+            display: inline-block;
+            padding: 8px 14px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 700;
+            background: #e2e8f0;
+            color: #334155;
+        }
+
+        .pass {
+            color: #166534;
+            background: #dcfce7;
+        }
+
+        .fail {
+            color: #991b1b;
+            background: #fee2e2;
+        }
+
+        #message {
+            margin: 16px 0;
+            line-height: 1.6;
+            font-size: 14px;
+        }
+
+        #message.error {
+            padding: 14px;
+            border: 1px solid #fecaca;
+            border-radius: 8px;
+            background: #fef2f2;
+            color: #991b1b;
+        }
+
+        .summary {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px 28px;
+            align-items: center;
+        }
+
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+        }
+
+        .metric {
+            background: #f8fafc;
+            color: #172033;
+            border: 1px solid #dbe4ef;
+            padding: 20px;
+            border-radius: 10px;
+            text-align: left;
+        }
+
+        .metric:hover:not(:disabled),
+        .metric.active {
+            background: #eaf2ff;
+            border-color: #2563eb;
+        }
+
+        .metric span {
+            display: block;
+            font-weight: 500;
+            color: #475569;
+        }
+
+        .metric strong {
+            display: block;
+            margin-top: 10px;
+            font-size: 30px;
+        }
+
+        .table-wrap {
+            overflow: auto;
+            max-height: 450px;
+            margin-top: 14px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14px;
+        }
+
+        th,
+        td {
+            text-align: left;
+            vertical-align: top;
+            padding: 12px;
+            border-bottom: 1px solid #e2e8f0;
+            overflow-wrap: anywhere;
+        }
+
+        th {
+            position: sticky;
+            top: 0;
+            background: #f1f5f9;
+            color: #475569;
+            font-size: 13px;
+        }
+
+        tbody tr:hover {
+            background: #f8fafc;
+        }
+
+        .tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 18px;
+        }
+
+        .tab {
+            background: #eef2f7;
+            color: #334155;
+        }
+
+        .tab.active,
+        .tab:hover:not(:disabled) {
+            background: #174c96;
+            color: white;
+        }
+
+        .source-button {
+            background: transparent;
+            border: none;
+            padding: 0;
+            color: #174c96;
+            text-align: left;
+            overflow-wrap: anywhere;
+        }
+
+        .source-button:hover:not(:disabled) {
+            color: #123c77;
+            background: transparent;
+            text-decoration: underline;
+        }
+
+        details summary {
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        footer {
+            margin: 24px 0;
+            text-align: center;
+        }
+
+        @media (max-width: 720px) {
+            body {
+                padding: 0 12px;
+                margin: 20px auto;
+            }
+
+            .metrics {
+                grid-template-columns: 1fr;
+            }
+
+            .field {
+                min-width: 100%;
+            }
+
+            .card {
+                padding: 16px;
+            }
+
+            h1 {
+                font-size: 23px;
+            }
+        }
+    </style>
 </head>
+
 <body>
-<header><div><h1>SCOREBOARD RECEIPT</h1><div class="muted">Every number has a story. Investigate any published category and minute.</div></div><span id="status" class="status">Choose a receipt</span></header>
-<section class="card"><h2>Select a published figure</h2><div class="controls"><div class="field"><label for="category">Category</label><select id="category"><option value="">Loading categories...</option></select></div><div class="field"><label for="minute">Reporting minute (UTC)</label><select id="minute" disabled><option value="">Choose a category first</option></select></div><button class="primary" id="generate" disabled>Generate receipt</button><button id="refresh">Refresh choices</button></div><p class="muted">Categories and minutes are discovered from the live scoreboard. Newly appearing categories are offered automatically.</p></section>
-<div id="message" aria-live="polite"></div>
-<div id="receipt" class="hidden">
-<section class="card"><div class="summary"><span><b id="selectedCategory"></b></span><span id="selectedMinute"></span><span id="acceptedSummary"></span><span id="fileSummary"></span></div></section>
-<section class="card"><h2>Published activity · select a card to filter events</h2><div class="metrics"><div class="metric" data-type="view"><span>Views</span><strong id="views">—</strong></div><div class="metric" data-type="add_to_cart"><span>Cart additions</span><strong id="carts">—</strong></div><div class="metric" data-type="purchase"><span>Purchases</span><strong id="purchases">—</strong></div></div></section>
-<section class="card"><h2>Independent reconstruction</h2><div class="table-wrap"><table><thead><tr><th>Activity</th><th>Published</th><th>Reconstructed</th><th>Difference</th></tr></thead><tbody id="comparison"></tbody></table></div></section>
-<section class="card"><h2>Integrity checks</h2><div class="table-wrap"><table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody id="checks"></tbody></table></div></section>
-<section class="card"><h2>Explore contributing records</h2><div class="tabs"><button class="tab active" data-tab="events">Accepted events</button><button class="tab" data-tab="sources">Source files</button><button class="tab" data-tab="conflicts">Conflicting versions</button></div>
-<div id="eventsPanel"><div class="controls"><div class="field"><label for="eventSearch">Search event ID, product or file</label><input id="eventSearch" placeholder="Type to search"></div><div class="field"><label for="eventType">Activity</label><select id="eventType"><option value="">All activities</option><option value="view">Views</option><option value="add_to_cart">Cart additions</option><option value="purchase">Purchases</option></select></div><div class="field"><label for="late">Arrival</label><select id="late"><option value="">All</option><option value="true">Late</option><option value="false">On time</option></select></div><button id="reset">Reset filters</button></div><p class="muted" id="eventCount"></p><div class="table-wrap"><table><thead><tr><th>Event ID</th><th>Activity</th><th>Product</th><th>Source file</th><th>Line</th><th>Event time</th><th>Late</th></tr></thead><tbody id="eventRows"></tbody></table></div></div>
-<div id="sourcesPanel" class="hidden"><div class="field"><label for="sourceSearch">Find a source file</label><input id="sourceSearch" placeholder="Search filename"></div><p class="muted">Select a source file to filter accepted events by that file.</p><div class="table-wrap"><table><thead><tr><th>Source file</th><th>Accepted</th><th>Views</th><th>Carts</th><th>Purchases</th></tr></thead><tbody id="sourceRows"></tbody></table></div></div>
-<div id="conflictsPanel" class="hidden"><p class="muted">Conflicting versions are excluded from accepted scoreboard activity.</p><div class="table-wrap"><table><thead><tr><th>Event ID</th><th>Source file</th><th>Line</th><th>Payload fingerprint</th></tr></thead><tbody id="conflictRows"></tbody></table></div></div>
-</section>
-<section class="card"><details><summary>Pipeline-wide reconciliation context</summary><p class="muted">These figures apply to all processed batches, not just the selected category-minute.</p><div class="table-wrap"><table><thead><tr><th>Classification</th><th>Occurrences</th></tr></thead><tbody id="batchRows"></tbody></table></div></details></section>
-<section class="card"><details><summary>Pipeline-wide quarantine reasons</summary><p class="muted">Quarantine records are not assigned to this minute because the stored evidence does not reliably establish their event time and category.</p><div class="table-wrap"><table><thead><tr><th>Reason</th><th>Records</th></tr></thead><tbody id="quarantineRows"></tbody></table></div></details></section>
-</div>
-<footer class="muted">Read-only investigation. Refresh the receipt to retrieve a new database snapshot.</footer>
-<script>
-const $=id=>document.getElementById(id);let data=null,selectedSource='',selectedMetric='';
-function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function cell(v){return `<td>${esc(v)}</td>`}function row(values){return `<tr>${values.map(cell).join('')}</tr>`}
-async function api(path){const response=await fetch(path,{cache:'no-store'});const result=await response.json();if(!response.ok)throw new Error(result.error||'Request failed');return result;}
-function message(text,isError=false){$('message').innerHTML=text?`<p class="${isError?'error':'muted'}">${esc(text)}</p>`:'';}
-async function loadCategories(keep=true){message('Loading categories...');$('receipt').classList.add('hidden');const old=$('category').value;try{const result=await api('/api/categories');const categories=result.categories;$('category').innerHTML='<option value="">Choose a category</option>'+categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');if(keep&&categories.includes(old))$('category').value=old;message(categories.length?`${categories.length} categories available.`:'No published categories are available yet.');if($('category').value)await loadMinutes();else{$('minute').innerHTML='<option value="">Choose a category first</option>';$('minute').disabled=true;}}catch(e){message(e.message,true);}}
-async function loadMinutes(){const category=$('category').value;$('minute').disabled=true;$('generate').disabled=true;$('minute').innerHTML='<option>Loading minutes...</option>';if(!category)return;try{const result=await api('/api/minutes?category='+encodeURIComponent(category));$('minute').innerHTML='<option value="">Choose a reporting minute</option>'+result.minutes.map(m=>`<option value="${esc(m)}">${esc(m.replace('T',' ').replace('Z',' UTC'))}</option>`).join('');$('minute').disabled=false;message(`${result.minutes.length} reporting minutes available for ${category}.`);}catch(e){message(e.message,true);}}
-function renderReceipt(d){data=d;const r=d.receipt;$('receipt').classList.remove('hidden');$('selectedCategory').textContent=r.category;$('selectedMinute').textContent=r.minute_start+' UTC';$('acceptedSummary').textContent=Number(r.accepted_events).toLocaleString()+' accepted events';$('fileSummary').textContent=Number(r.contributing_files).toLocaleString()+' contributing files';$('views').textContent=Number(r.published_views??0).toLocaleString();$('carts').textContent=Number(r.published_cart_adds??0).toLocaleString();$('purchases').textContent=Number(r.published_purchases??0).toLocaleString();$('status').textContent='RECEIPT '+d.status;$('status').className='status '+(d.status==='PASS'?'pass':'fail');const pairs=[['Views','published_views','reconstructed_views'],['Cart additions','published_cart_adds','reconstructed_cart_adds'],['Purchases','published_purchases','reconstructed_purchases']];$('comparison').innerHTML=pairs.map(([label,a,b])=>row([label,r[a]??'Missing',r[b],r[a]===null?'Not available':Number(r[a])-Number(r[b])])).join('');$('checks').innerHTML=Object.entries(d.checks).map(([name,ok])=>row([name.replaceAll('_',' '),ok?'PASS':'FAIL'])).join('');$('sourceRows').innerHTML=d.sources.map(s=>`<tr class="source-row" data-file="${esc(s.source_file)}">${[s.source_file,s.accepted_events,s.views,s.cart_adds,s.purchases].map(cell).join('')}</tr>`).join('')||'<tr><td colspan="5">No source files.</td></tr>';$('eventRows').innerHTML=d.events.map(e=>`<tr data-event="${esc(e.event_id)}" data-type="${esc(e.event_type)}" data-file="${esc(e.source_file)}" data-product="${esc(e.product_id)}" data-late="${e.is_late}">${[e.event_id,e.event_type,e.product_id,e.source_file,e.source_line,e.event_ts,e.is_late].map(cell).join('')}</tr>`).join('');$('conflictRows').innerHTML=d.conflicts.map(c=>row([c.event_id,c.source_file,c.source_line,c.payload_hash])).join('')||'<tr><td colspan="4">No conflicting versions for this category-minute.</td></tr>';const b=d.batch_totals;$('batchRows').innerHTML=Object.entries({'Committed batches':b.committed_batches,'Source occurrences':b.source_occurrences,'New events':b.new_events,'Duplicates':b.duplicates,'Conflicts':b.conflicts,'Quarantined':b.quarantined,'Unaccounted':b.unaccounted}).map(([k,v])=>row([k,v])).join('');$('quarantineRows').innerHTML=d.quarantine_totals.map(q=>row([q.reason_code,q.records])).join('')||'<tr><td colspan="2">No quarantined records.</td></tr>';selectedSource='';selectedMetric='';document.querySelectorAll('.metric').forEach(x=>x.classList.remove('active'));filterEvents();message(d.status==='PASS'?'The selected published figure matches its accepted event records.':'One or more checks failed. Investigate before relying on this figure.',d.status!=='PASS');}
-function filterEvents(){if(!data)return;const q=$('eventSearch').value.toLowerCase(),type=$('eventType').value,late=$('late').value;let n=0;document.querySelectorAll('#eventRows tr').forEach(tr=>{const show=tr.innerText.toLowerCase().includes(q)&&(!type||tr.dataset.type===type)&&(!late||tr.dataset.late===late)&&(!selectedSource||tr.dataset.file===selectedSource)&&(!selectedMetric||tr.dataset.type===selectedMetric);tr.classList.toggle('hidden',!show);if(show)n++;});$('eventCount').textContent=`Showing ${n.toLocaleString()} of ${data.events.length.toLocaleString()} accepted events`;$('sourceRows').querySelectorAll('tr').forEach(tr=>tr.classList.toggle('hidden',!tr.innerText.toLowerCase().includes($('sourceSearch').value.toLowerCase())));}
-$('category').addEventListener('change',loadMinutes);$('minute').addEventListener('change',()=>{$('generate').disabled=!$('minute').value;});$('generate').addEventListener('click',async()=>{message('Reconstructing selected figure...');$('generate').disabled=true;try{const q='category='+encodeURIComponent($('category').value)+'&minute='+encodeURIComponent($('minute').value);renderReceipt(await api('/api/receipt?'+q));}catch(e){message(e.message,true);$('receipt').classList.add('hidden');}finally{$('generate').disabled=false;}});$('refresh').addEventListener('click',()=>loadCategories(true));$('eventSearch').addEventListener('input',filterEvents);$('eventType').addEventListener('change',()=>{selectedMetric='';document.querySelectorAll('.metric').forEach(x=>x.classList.remove('active'));filterEvents();});$('late').addEventListener('change',filterEvents);$('sourceSearch').addEventListener('input',filterEvents);$('reset').addEventListener('click',()=>{$('eventSearch').value='';$('eventType').value='';$('late').value='';$('sourceSearch').value='';selectedSource='';selectedMetric='';document.querySelectorAll('.metric').forEach(x=>x.classList.remove('active'));filterEvents();});document.querySelectorAll('.metric').forEach(x=>x.addEventListener('click',()=>{selectedMetric=selectedMetric===x.dataset.type?'':x.dataset.type;document.querySelectorAll('.metric').forEach(m=>m.classList.toggle('active',m===x&&!!selectedMetric));$('eventType').value='';filterEvents();}));$('sourceRows').addEventListener('click',e=>{const tr=e.target.closest('tr[data-file]');if(!tr)return;selectedSource=selectedSource===tr.dataset.file?'':tr.dataset.file;filterEvents();document.querySelector('[data-tab="events"]').click();});document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===t));['events','sources','conflicts'].forEach(name=>$(name+'Panel').classList.toggle('hidden',name!==t.dataset.tab));}));loadCategories(false);
-</script>
+
+    <header>
+        <div>
+            <h1>SCOREBOARD RECEIPT</h1>
+
+            <div class="muted">
+                Every number has a story.
+                Investigate any published category and minute.
+            </div>
+        </div>
+
+        <span id="status" class="status">
+            Choose a receipt
+        </span>
+    </header>
+
+    <main>
+
+        <section class="card">
+
+            <h2>Select a published figure</h2>
+
+            <div class="controls">
+
+                <div class="field">
+                    <label for="category">Category</label>
+
+                    <select id="category" disabled>
+                        <option value="">Loading categories...</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="minute">
+                        Reporting minute (UTC)
+                    </label>
+
+                    <select id="minute" disabled>
+                        <option value="">Choose a category first</option>
+                    </select>
+                </div>
+
+                <button id="generate" type="button" disabled>
+                    Generate receipt
+                </button>
+
+                <button
+                    id="refresh"
+                    type="button"
+                    class="secondary"
+                >
+                    Refresh choices
+                </button>
+
+            </div>
+
+            <p class="muted">
+                Categories and minutes are discovered from the live
+                scoreboard. Newly appearing categories are offered
+                automatically.
+            </p>
+
+        </section>
+
+        <div id="message" role="status" aria-live="polite"></div>
+
+        <div id="receipt" hidden>
+
+            <section class="card">
+
+                <div class="summary">
+                    <strong id="selectedCategory"></strong>
+                    <span id="selectedMinute"></span>
+                    <span id="acceptedSummary"></span>
+                    <span id="fileSummary"></span>
+                </div>
+
+            </section>
+
+            <section class="card">
+
+                <h2>Published activity</h2>
+
+                <p class="muted">
+                    Select an activity to investigate its contributing
+                    events.
+                </p>
+
+                <div class="metrics">
+
+                    <button
+                        class="metric"
+                        data-type="view"
+                        type="button"
+                    >
+                        <span>Views</span>
+                        <strong id="views">0</strong>
+                    </button>
+
+                    <button
+                        class="metric"
+                        data-type="add_to_cart"
+                        type="button"
+                    >
+                        <span>Cart additions</span>
+                        <strong id="carts">0</strong>
+                    </button>
+
+                    <button
+                        class="metric"
+                        data-type="purchase"
+                        type="button"
+                    >
+                        <span>Purchases</span>
+                        <strong id="purchases">0</strong>
+                    </button>
+
+                </div>
+
+            </section>
+
+            <section class="card">
+
+                <h2>Independent reconstruction</h2>
+
+                <div class="table-wrap">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Activity</th>
+                                <th>Published</th>
+                                <th>Reconstructed</th>
+                                <th>Difference</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="comparison"></tbody>
+                    </table>
+
+                </div>
+
+            </section>
+
+            <section class="card">
+
+                <h2>Integrity checks</h2>
+
+                <div class="table-wrap">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Check</th>
+                                <th>Result</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="checks"></tbody>
+                    </table>
+
+                </div>
+
+            </section>
+
+            <section class="card">
+
+                <h2>Explore contributing records</h2>
+
+                <div class="tabs">
+
+                    <button
+                        class="tab active"
+                        data-tab="events"
+                        type="button"
+                    >
+                        Accepted events
+                    </button>
+
+                    <button
+                        class="tab"
+                        data-tab="sources"
+                        type="button"
+                    >
+                        Source files
+                    </button>
+
+                    <button
+                        class="tab"
+                        data-tab="conflicts"
+                        type="button"
+                    >
+                        Conflicting versions
+                    </button>
+
+                </div>
+
+                <div id="eventsPanel">
+
+                    <div class="controls">
+
+                        <div class="field">
+                            <label for="eventSearch">
+                                Search event ID, product or file
+                            </label>
+
+                            <input
+                                id="eventSearch"
+                                type="search"
+                                placeholder="Type to search"
+                            >
+                        </div>
+
+                        <div class="field">
+                            <label for="eventType">Activity</label>
+
+                            <select id="eventType">
+                                <option value="">All activities</option>
+                                <option value="view">Views</option>
+                                <option value="add_to_cart">
+                                    Cart additions
+                                </option>
+                                <option value="purchase">
+                                    Purchases
+                                </option>
+                            </select>
+                        </div>
+
+                        <div class="field">
+                            <label for="late">Arrival</label>
+
+                            <select id="late">
+                                <option value="">All arrivals</option>
+                                <option value="true">Late</option>
+                                <option value="false">On time</option>
+                            </select>
+                        </div>
+
+                        <button
+                            id="reset"
+                            class="secondary"
+                            type="button"
+                        >
+                            Clear filters
+                        </button>
+
+                    </div>
+
+                    <p id="eventCount" class="muted"></p>
+
+                    <div class="table-wrap">
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Event ID</th>
+                                    <th>Activity</th>
+                                    <th>Product</th>
+                                    <th>Source file</th>
+                                    <th>Line</th>
+                                    <th>Event time</th>
+                                    <th>Late</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="eventRows"></tbody>
+                        </table>
+
+                    </div>
+
+                </div>
+
+                <div id="sourcesPanel" hidden>
+
+                    <div class="field">
+                        <label for="sourceSearch">
+                            Find a source file
+                        </label>
+
+                        <input
+                            id="sourceSearch"
+                            type="search"
+                            placeholder="Search filename"
+                        >
+                    </div>
+
+                    <p class="muted">
+                        Select a source file to view its accepted events.
+                    </p>
+
+                    <div class="table-wrap">
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Source file</th>
+                                    <th>Accepted</th>
+                                    <th>Views</th>
+                                    <th>Cart additions</th>
+                                    <th>Purchases</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="sourceRows"></tbody>
+                        </table>
+
+                    </div>
+
+                </div>
+
+                <div id="conflictsPanel" hidden>
+
+                    <p class="muted">
+                        Conflicting event versions are excluded from
+                        accepted scoreboard activity.
+                    </p>
+
+                    <div class="table-wrap">
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Event ID</th>
+                                    <th>Source file</th>
+                                    <th>Line</th>
+                                    <th>Payload fingerprint</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="conflictRows"></tbody>
+                        </table>
+
+                    </div>
+
+                </div>
+
+            </section>
+
+            <section class="card">
+
+                <details>
+
+                    <summary>
+                        Pipeline-wide reconciliation
+                    </summary>
+
+                    <p class="muted">
+                        These figures cover all processed batches.
+                        The selected category and minute do not restrict
+                        these totals.
+                    </p>
+
+                    <div class="table-wrap">
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Classification</th>
+                                    <th>Occurrences</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="batchRows"></tbody>
+                        </table>
+
+                    </div>
+
+                </details>
+
+            </section>
+
+            <section class="card">
+
+                <details>
+
+                    <summary>
+                        Pipeline-wide quarantine reasons
+                    </summary>
+
+                    <p class="muted">
+                        Some rejected records have unreliable event
+                        times or categories. Quarantine figures are
+                        therefore reported separately.
+                    </p>
+
+                    <div class="table-wrap">
+
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Reason</th>
+                                    <th>Records</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="quarantineRows"></tbody>
+                        </table>
+
+                    </div>
+
+                </details>
+
+            </section>
+
+        </div>
+
+    </main>
+
+    <footer class="muted">
+        Read-only investigation. Generate the receipt again to
+        retrieve a new database snapshot.
+    </footer>
+
+    <script>
+        const $ = id => document.getElementById(id);
+
+        const category = $("category");
+        const minute = $("minute");
+        const generate = $("generate");
+        const refresh = $("refresh");
+
+        let selectedSource = "";
+        let currentReceipt = null;
+        let requestVersion = 0;
+
+        function message(text, error = false) {
+            $("message").textContent = text;
+            $("message").classList.toggle("error", error);
+        }
+
+        function setStatus(text, state = "") {
+            $("status").textContent = text;
+            $("status").className = `status ${state}`;
+        }
+
+        function hideReceipt() {
+            $("receipt").hidden = true;
+            currentReceipt = null;
+            selectedSource = "";
+            setStatus("Choose a receipt");
+        }
+
+        function resetSelect(element, text) {
+            element.replaceChildren(new Option(text, ""));
+            element.disabled = true;
+        }
+
+        function fillSelect(element, values, prompt) {
+            element.replaceChildren(new Option(prompt, ""));
+
+            for (const value of values) {
+                element.add(new Option(value, value));
+            }
+
+            element.disabled = values.length === 0;
+        }
+
+        async function api(path) {
+
+            if (!["http:", "https:"].includes(location.protocol)) {
+                throw new Error(
+                    "Start the receipt application and open the " +
+                    "address displayed in its terminal."
+                );
+            }
+
+            let response;
+
+            try {
+                response = await fetch(path, {
+                    cache: "no-store",
+                    headers: {
+                        "Accept": "application/json"
+                    }
+                });
+            } catch {
+                throw new Error(
+                    "Cannot reach the receipt server. " +
+                    "Check that the Python application is running."
+                );
+            }
+
+            const contentType =
+                response.headers.get("content-type") || "";
+
+            const isJson =
+                contentType.toLowerCase().includes("application/json");
+
+            if (!response.ok) {
+
+                if (response.status === 403) {
+                    throw new Error(
+                        "Access was refused. Open the address " +
+                        "displayed by the receipt application."
+                    );
+                }
+
+                if (isJson) {
+                    const body = await response.json().catch(() => null);
+
+                    if (body && body.error) {
+                        throw new Error(body.error);
+                    }
+                }
+
+                throw new Error(
+                    `Receipt request failed (HTTP ${response.status}).`
+                );
+            }
+
+            if (!isJson) {
+                throw new Error(
+                    "The current website is not returning receipt " +
+                    "data. Open the Python receipt server address."
+                );
+            }
+
+            try {
+                return await response.json();
+            } catch {
+                throw new Error(
+                    "The receipt server returned an invalid response."
+                );
+            }
+        }
+
+        async function loadCategories(keepSelection = true) {
+
+            const version = ++requestVersion;
+
+            const previousCategory =
+                keepSelection ? category.value : "";
+
+            hideReceipt();
+
+            resetSelect(category, "Loading categories...");
+            resetSelect(minute, "Choose a category first");
+
+            generate.disabled = true;
+            refresh.disabled = true;
+
+            message("Loading published categories...");
+
+            try {
+                const result = await api("/api/categories");
+
+                if (version !== requestVersion) return;
+
+                if (!Array.isArray(result.categories)) {
+                    throw new Error(
+                        "The category response is incomplete."
+                    );
+                }
+
+                const categories = result.categories;
+
+                if (categories.length === 0) {
+                    resetSelect(category, "No published categories");
+                    message("No scoreboard activity is available yet.");
+                    return;
+                }
+
+                fillSelect(
+                    category,
+                    categories,
+                    "Choose a category"
+                );
+
+                message(
+                    `${categories.length} categories available.`
+                );
+
+                if (categories.includes(previousCategory)) {
+                    category.value = previousCategory;
+                    await loadMinutes();
+                }
+
+            } catch (error) {
+
+                if (version !== requestVersion) return;
+
+                resetSelect(category, "Categories unavailable");
+                resetSelect(minute, "Choose a category first");
+
+                setStatus("Unavailable", "fail");
+                message(error.message, true);
+
+            } finally {
+                refresh.disabled = false;
+            }
+        }
+
+        async function loadMinutes() {
+
+            const version = ++requestVersion;
+            const selected = category.value;
+
+            hideReceipt();
+
+            generate.disabled = true;
+
+            resetSelect(
+                minute,
+                selected
+                    ? "Loading reporting minutes..."
+                    : "Choose a category first"
+            );
+
+            if (!selected) {
+                message("Choose a category.");
+                return;
+            }
+
+            try {
+                const query = new URLSearchParams({
+                    category: selected
+                });
+
+                const result = await api(
+                    `/api/minutes?${query}`
+                );
+
+                if (version !== requestVersion) return;
+
+                if (!Array.isArray(result.minutes)) {
+                    throw new Error(
+                        "The reporting minute response is incomplete."
+                    );
+                }
+
+                if (result.minutes.length === 0) {
+                    resetSelect(minute, "No reporting minutes");
+                    message(
+                        "No published activity is available " +
+                        "for this category."
+                    );
+                    return;
+                }
+
+                fillSelect(
+                    minute,
+                    result.minutes,
+                    "Choose a reporting minute"
+                );
+
+                message("Choose a reporting minute.");
+
+            } catch (error) {
+
+                if (version !== requestVersion) return;
+
+                resetSelect(minute, "Minutes unavailable");
+
+                setStatus("Unavailable", "fail");
+                message(error.message, true);
+            }
+        }
+
+        function formatNumber(value) {
+            return value == null
+                ? "Unavailable"
+                : Number(value).toLocaleString();
+        }
+
+        function addRow(body, values) {
+
+            const row = document.createElement("tr");
+
+            for (const value of values) {
+                const cell = document.createElement("td");
+
+                cell.textContent =
+                    value == null ? "Unavailable" : String(value);
+
+                row.appendChild(cell);
+            }
+
+            body.appendChild(row);
+
+            return row;
+        }
+
+        function emptyRow(body, text, columns) {
+
+            const row = addRow(body, [text]);
+
+            row.cells[0].colSpan = columns;
+        }
+
+        function showTab(name) {
+
+            for (const tab of document.querySelectorAll(".tab")) {
+                tab.classList.toggle(
+                    "active",
+                    tab.dataset.tab === name
+                );
+            }
+
+            for (const panel of ["events", "sources", "conflicts"]) {
+                $(`${panel}Panel`).hidden = panel !== name;
+            }
+        }
+
+        function clearFilters() {
+
+            selectedSource = "";
+
+            $("eventSearch").value = "";
+            $("eventType").value = "";
+            $("late").value = "";
+            $("sourceSearch").value = "";
+
+            filterEvents();
+            filterSources();
+        }
+
+        function filterEvents() {
+
+            if (!currentReceipt) return;
+
+            const search = $("eventSearch").value
+                .trim()
+                .toLowerCase();
+
+            const type = $("eventType").value;
+            const late = $("late").value;
+
+            const body = $("eventRows");
+
+            body.replaceChildren();
+
+            const matches = currentReceipt.events.filter(event => {
+
+                const searchable = [
+                    event.event_id,
+                    event.product_id,
+                    event.source_file
+                ].join(" ").toLowerCase();
+
+                return (
+                    (!search || searchable.includes(search)) &&
+                    (!type || event.event_type === type) &&
+                    (!late || String(event.is_late) === late) &&
+                    (
+                        !selectedSource ||
+                        event.source_file === selectedSource
+                    )
+                );
+            });
+
+            for (const event of matches) {
+
+                addRow(body, [
+                    event.event_id,
+                    event.event_type,
+                    event.product_id,
+                    event.source_file,
+                    event.source_line,
+                    event.event_ts,
+                    event.is_late ? "Yes" : "No"
+                ]);
+            }
+
+            if (!matches.length) {
+                emptyRow(body, "No matching events.", 7);
+            }
+
+            const fileText = selectedSource
+                ? ` from ${selectedSource}`
+                : "";
+
+            $("eventCount").textContent =
+                `${matches.length} matching events${fileText}.`;
+
+            for (const card of document.querySelectorAll(".metric")) {
+                card.classList.toggle(
+                    "active",
+                    card.dataset.type === type
+                );
+            }
+        }
+
+        function filterSources() {
+
+            if (!currentReceipt) return;
+
+            const search = $("sourceSearch").value
+                .trim()
+                .toLowerCase();
+
+            const body = $("sourceRows");
+
+            body.replaceChildren();
+
+            const matches = currentReceipt.sources.filter(source =>
+                String(source.source_file)
+                    .toLowerCase()
+                    .includes(search)
+            );
+
+            for (const source of matches) {
+
+                const row = addRow(body, [
+                    "",
+                    source.accepted_events,
+                    source.views,
+                    source.cart_adds,
+                    source.purchases
+                ]);
+
+                const button = document.createElement("button");
+
+                button.type = "button";
+                button.className = "source-button";
+                button.textContent = source.source_file;
+
+                button.addEventListener("click", () => {
+
+                    selectedSource = source.source_file;
+
+                    $("eventSearch").value = "";
+                    $("eventType").value = "";
+                    $("late").value = "";
+
+                    showTab("events");
+                    filterEvents();
+                });
+
+                row.cells[0].appendChild(button);
+            }
+
+            if (!matches.length) {
+                emptyRow(body, "No matching source files.", 5);
+            }
+        }
+
+        function renderReceipt(data) {
+
+            if (
+                !data.receipt ||
+                !data.checks ||
+                !Array.isArray(data.events) ||
+                !Array.isArray(data.sources) ||
+                !Array.isArray(data.conflicts) ||
+                !Array.isArray(data.quarantine_totals) ||
+                !data.batch_totals
+            ) {
+                throw new Error(
+                    "The receipt response is incomplete."
+                );
+            }
+
+            const receipt = data.receipt;
+
+            currentReceipt = data;
+
+            $("selectedCategory").textContent =
+                receipt.category;
+
+            $("selectedMinute").textContent =
+                receipt.minute_start;
+
+            $("acceptedSummary").textContent =
+                `${formatNumber(receipt.accepted_events)} accepted events`;
+
+            $("fileSummary").textContent =
+                `${formatNumber(receipt.contributing_files)} contributing files`;
+
+            $("views").textContent =
+                formatNumber(receipt.published_views);
+
+            $("carts").textContent =
+                formatNumber(receipt.published_cart_adds);
+
+            $("purchases").textContent =
+                formatNumber(receipt.published_purchases);
+
+            const comparison = $("comparison");
+
+            comparison.replaceChildren();
+
+            const metrics = [
+                ["Views", "published_views", "reconstructed_views"],
+                [
+                    "Cart additions",
+                    "published_cart_adds",
+                    "reconstructed_cart_adds"
+                ],
+                [
+                    "Purchases",
+                    "published_purchases",
+                    "reconstructed_purchases"
+                ]
+            ];
+
+            for (const [label, published, reconstructed] of metrics) {
+
+                const first = receipt[published];
+                const second = receipt[reconstructed];
+
+                addRow(comparison, [
+                    label,
+                    first,
+                    second,
+                    first == null || second == null
+                        ? "Unavailable"
+                        : Number(first) - Number(second)
+                ]);
+            }
+
+            const checks = $("checks");
+
+            checks.replaceChildren();
+
+            for (const [name, passed] of Object.entries(data.checks)) {
+
+                const row = addRow(checks, [
+                    name.replaceAll("_", " "),
+                    passed ? "PASS" : "FAIL"
+                ]);
+
+                row.cells[1].className = passed ? "pass" : "fail";
+            }
+
+            const conflicts = $("conflictRows");
+
+            conflicts.replaceChildren();
+
+            for (const conflict of data.conflicts) {
+
+                addRow(conflicts, [
+                    conflict.event_id,
+                    conflict.source_file,
+                    conflict.source_line,
+                    conflict.payload_hash
+                ]);
+            }
+
+            if (!data.conflicts.length) {
+                emptyRow(
+                    conflicts,
+                    "No conflicting versions for this category and minute.",
+                    4
+                );
+            }
+
+            const totals = data.batch_totals;
+
+            const batchRows = $("batchRows");
+
+            batchRows.replaceChildren();
+
+            const outcomes = [
+                ["Committed batches", totals.committed_batches],
+                ["Source occurrences", totals.source_occurrences],
+                ["New events", totals.new_events],
+                ["Duplicates", totals.duplicates],
+                ["Conflicts", totals.conflicts],
+                ["Quarantined", totals.quarantined],
+                ["Unaccounted", totals.unaccounted]
+            ];
+
+            for (const outcome of outcomes) {
+                addRow(batchRows, outcome);
+            }
+
+            const quarantine = $("quarantineRows");
+
+            quarantine.replaceChildren();
+
+            for (const reason of data.quarantine_totals) {
+
+                addRow(quarantine, [
+                    reason.reason_code,
+                    reason.records
+                ]);
+            }
+
+            if (!data.quarantine_totals.length) {
+                emptyRow(quarantine, "No quarantined records.", 2);
+            }
+
+            const passed = data.status === "PASS";
+
+            setStatus(
+                passed ? "RECEIPT PASS" : "RECEIPT FAIL",
+                passed ? "pass" : "fail"
+            );
+
+            showTab("events");
+            clearFilters();
+
+            $("receipt").hidden = false;
+
+            message(
+                passed
+                    ? "The published figure matches the accepted event records."
+                    : "One or more checks failed. Investigate the differences.",
+                !passed
+            );
+        }
+
+        async function generateReceipt() {
+
+            if (!category.value || !minute.value) return;
+
+            const version = ++requestVersion;
+
+            hideReceipt();
+
+            generate.disabled = true;
+            category.disabled = true;
+            minute.disabled = true;
+            refresh.disabled = true;
+
+            message("Reconstructing the selected figure...");
+
+            try {
+                const query = new URLSearchParams({
+                    category: category.value,
+                    minute: minute.value
+                });
+
+                const result = await api(
+                    `/api/receipt?${query}`
+                );
+
+                if (version !== requestVersion) return;
+
+                renderReceipt(result);
+
+            } catch (error) {
+
+                if (version !== requestVersion) return;
+
+                hideReceipt();
+                setStatus("Unavailable", "fail");
+                message(error.message, true);
+
+            } finally {
+                category.disabled = false;
+                minute.disabled = false;
+                refresh.disabled = false;
+                generate.disabled = !category.value || !minute.value;
+            }
+        }
+
+        category.addEventListener("change", loadMinutes);
+
+        minute.addEventListener("change", () => {
+            hideReceipt();
+
+            generate.disabled = !category.value || !minute.value;
+
+            message(
+                minute.value
+                    ? "Generate the selected receipt."
+                    : "Choose a reporting minute."
+            );
+        });
+
+        generate.addEventListener("click", generateReceipt);
+
+        refresh.addEventListener("click", () => {
+            loadCategories(true);
+        });
+
+        $("eventSearch").addEventListener("input", filterEvents);
+        $("eventType").addEventListener("change", filterEvents);
+        $("late").addEventListener("change", filterEvents);
+        $("sourceSearch").addEventListener("input", filterSources);
+        $("reset").addEventListener("click", clearFilters);
+
+        for (const tab of document.querySelectorAll(".tab")) {
+            tab.addEventListener("click", () => {
+                showTab(tab.dataset.tab);
+            });
+        }
+
+        for (const card of document.querySelectorAll(".metric")) {
+            card.addEventListener("click", () => {
+
+                const selected = card.dataset.type;
+
+                $("eventType").value =
+                    $("eventType").value === selected
+                        ? ""
+                        : selected;
+
+                showTab("events");
+                filterEvents();
+            });
+        }
+
+        loadCategories(false);
+
+    </script>
+
 </body>
 </html>
