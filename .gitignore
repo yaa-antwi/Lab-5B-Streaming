@@ -17,6 +17,7 @@ __pycache__/
 # Jupyter
 .ipynb_checkpoints/
 *.log
+docs/stage_9_business_findings.md
 
 # Python cache
 __pycache__/
