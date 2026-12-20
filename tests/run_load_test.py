@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from resource_monitor import ResourceMonitor
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1174,13 +1176,20 @@ def main():
 
         start_stream(container, args)
 
-        passed = run_workload(
-            args,
-            database,
-            landing,
-            staging,
-            container,
-        )
+        database_container = compose("ps", "-q", "db").strip()
+        if not database_container:
+            raise RuntimeError("Database container is not running")
+
+        with ResourceMonitor(container, database_container) as monitor:
+            passed = run_workload(
+                args,
+                database,
+                landing,
+                staging,
+                container,
+            )
+
+        passed = passed and monitor.complete
 
     except Exception as error:
         print(f"LOAD_TEST_ERROR={error}")
